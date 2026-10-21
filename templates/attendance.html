@@ -83,6 +83,11 @@
         <svg class="w-5 h-5 flip-rtl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
       </button>
     </div>
+    {% if role == 'admin' %}
+    <div class="ledger-rule px-4 py-2.5 flex justify-end">
+      <button type="button" class="btn btn-danger btn-xs" onclick="openSheet('cancelDay')">{{ icon('x','w-3.5 h-3.5') }}{{ t('w_cancel_session') }}</button>
+    </div>
+    {% endif %}
     <!-- coaches on court for this date -->
     <div id="coachStrip" class="hidden ledger-rule px-4 py-3">
       <div class="flex items-center gap-x-3 gap-y-2 flex-wrap">
@@ -151,6 +156,20 @@
     </div>
   </div>
 </div>
+{% if role == 'admin' %}
+<div id="cancelDay" class="ovl">
+  <div class="panel">
+    <div class="panel-hd"><h3>{{ t('w_cancel_session') }}</h3>
+      <button class="btn btn-line btn-sm btn-icon ms-auto" onclick="closeSheet('cancelDay')" aria-label="{{ t('close') }}">{{ icon('x','w-4 h-4') }}</button></div>
+    <div class="panel-bd grid gap-3">
+      <p class="sub">{{ t('w_cancel_explain') }}</p>
+      <label class="field"><span class="label">{{ t('w_cancel_reason') }}</span>
+        <input id="cdNote" class="inp" maxlength="60" placeholder="{{ t('w_cancel_reason_ph') }}"></label>
+      <button class="btn btn-danger btn-block" onclick="cancelDay()">{{ t('w_cancel_confirm') }}</button>
+    </div>
+  </div>
+</div>
+{% endif %}
 <select id="group" class="sr-only" aria-hidden="true" tabindex="-1">
   <option value=""></option>{% for g in groups %}<option value="{{ g.id }}">{{ g.id }}</option>{% endfor %}
 </select>
@@ -352,6 +371,15 @@ async function loadCoaches(){
   }));
 }
 
+async function cancelDay(){
+  const note = document.getElementById('cdNote').value.trim();
+  const r = await fetch('/api/attendance/cancel-day', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({date: curDate, note})});
+  if (!r.ok) { toast(I18N.saveError); return; }
+  const d = await r.json(); closeSheet('cancelDay');
+  toast({{ t('w_cancelled_toast')|tojson }}.replace('{n}', d.removed));
+  CLOSED.add(curDate); goDate(curDate);
+}
 function goDate(iso){ curDate = iso; refreshDateUI(); load(); loadCoaches(); }
 document.getElementById('prevDay').addEventListener('click', () => goDate(isoShift(curDate, -1)));
 document.getElementById('nextDay').addEventListener('click', () => goDate(isoShift(curDate, 1)));

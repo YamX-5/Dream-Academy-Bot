@@ -701,6 +701,28 @@ def unfreeze_player(con, player_id, on=None):
     refresh_unpaid(con, player_id)
 
 
+def cancel_session(con, on, note="", settings=None):
+    """Cancel a training day: it becomes a day off (every package moves forward
+    one session) and any attendance already marked that day is removed.
+    Returns the number of attendance marks deleted."""
+    settings = settings or get_settings()
+    days = [c for c in (settings.get("closed_days") or []) if isinstance(c, dict) and c.get("date") != on]
+    days.append({"date": on, "note": (note or "").strip()[:60]})
+    settings["closed_days"] = days
+    save_settings(settings)
+    rows = con.execute("SELECT id, player_id, COALESCE(trial,0) trial FROM attendance WHERE session_date=?",
+                       (on,)).fetchall()
+    for r in rows:
+        if r["trial"]:
+            con.execute("UPDATE players SET trial_used=0 WHERE id=?", (r["player_id"],))
+    con.execute("DELETE FROM attendance WHERE session_date=?", (on,))
+    con.commit()
+    settings = get_settings()
+    for p in {r["player_id"] for r in rows}:
+        refresh_unpaid(con, p, settings)
+    return len(rows)
+
+
 def suggest_group(con, birth_date, gender):
     """Suggest group id from age + gender."""
     if not birth_date:

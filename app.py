@@ -807,6 +807,20 @@ def api_attendance_mark_all():
     return jsonify({"ok": True})
 
 
+@app.route("/api/attendance/cancel-day", methods=["POST"])
+@require_role("admin")
+def api_cancel_day():
+    """Cancel a session (rain, holiday): marks removed, every package extends."""
+    data = request.get_json(force=True)
+    on = _iso(data.get("date"))
+    if not on:
+        return jsonify({"error": "date"}), 400
+    con = db.get_db()
+    removed = db.cancel_session(con, on, data.get("note") or "")
+    con.close()
+    return jsonify({"ok": True, "removed": removed})
+
+
 @app.route("/api/attendance/summary")
 @require_role("admin", "coach")
 def api_attendance_summary():
