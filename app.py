@@ -6,6 +6,7 @@ Cloudflare quick tunnel (started automatically if cloudflared.exe is present).
 """
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -38,7 +39,7 @@ app.secret_key = "dream-academy-local-secret-key-2026"
 app.json.ensure_ascii = False
 
 # bump this string whenever the UI changes so you can confirm a fresh load
-BUILD = "v14 · 2026-10-04"
+BUILD = "v14 · 2026-12-10"
 
 
 @app.after_request
@@ -986,10 +987,13 @@ def settings_page():
     shown_url = coach_access_url()
     history = sorted(st.get("schedule_history") or [], key=lambda h: h["from"], reverse=True)
     closed = sorted(st.get("closed_days") or [], key=lambda c: c["date"], reverse=True)
+    fresh = {"start": db.next_monday().isoformat(), "sessions": int(st.get("sessions_per_month") or 12),
+             "price": float(st.get("monthly_price") or 0)}
     return render_template("settings.html", st=st, saved=saved, groups=groups,
                            all_days=list(DAY_AR.keys()), public_url=shown_url,
                            group_error=group_error, history=history, closed=closed,
-                           today=date.today().isoformat(), categories=EXPENSE_CATEGORIES)
+                           today=date.today().isoformat(), categories=EXPENSE_CATEGORIES,
+                           fresh=fresh)
 
 
 @app.route("/settings/closed-days", methods=["POST"])
@@ -1012,6 +1016,114 @@ def closed_days_save():
         db.refresh_unpaid(con, p["player_id"], st)
     con.close()
     return redirect(url_for("settings_page") + "#schedule")
+
+
+# ---------------- fresh start: reset money + start new packages ----------------
+
+RESET_WORDS = ("RESET", "تصفير")     # either one confirms, whatever keyboard is on the phone
+
+
+def _truthy(v):
+    return v is True or str(v).strip().lower() in ("1", "true", "on", "yes")
+
+
+def _fresh_options(data, st):
+    """Validate a Fresh start request. Returns (options, None) or (None, error_code)."""
+    o = {"do_reset": _truthy(data.get("do_reset")), "do_packages": _truthy(data.get("do_packages")),
+         "drop_recurring": _truthy(data.get("drop_recurring")),
+         "clear_attendance": _truthy(data.get("clear_attendance"))}
+    if not (o["do_reset"] or o["do_packages"]):
+        return None, "nothing"
+    try:
+        cash = float(data.get("cash_now") if data.get("cash_now") not in (None, "") else 0)
+        if not math.isfinite(cash) or abs(cash) > 10_000_000:
+            raise ValueError
+    except (TypeError, ValueError):
+        return None, "cash"
+    o["cash_now"] = round(cash, 2)
+    raw = data.get("start_date")
+    if raw not in (None, "") and not isinstance(raw, str):
+        return None, "date"
+    start = _iso(raw) if raw else db.next_monday().isoformat()
+    if not start or abs((date.fromisoformat(start) - date.today()).days) > 366:
+        if o["do_packages"]:
+            return None, "date"
+    o["start_date"] = start
+    try:
+        sessions = int(data.get("sessions") if data.get("sessions") not in (None, "")
+                       else (st.get("sessions_per_month") or 12))
+    except (TypeError, ValueError):
+        return None, "sessions"
+    if not 1 <= sessions <= 200:
+        return None, "sessions"
+    o["sessions"] = sessions
+    try:
+        price = float(data.get("price") if data.get("price") not in (None, "") else (st.get("monthly_price") or 0))
+        if not math.isfinite(price) or not 0 <= price <= 100000:
+            raise ValueError
+    except (TypeError, ValueError):
+        return None, "price"
+    o["price"] = round(price, 2)
+    return o, None
+
+
+def _weekday(iso):
+    return date.fromisoformat(iso).strftime("%A") if iso else None
+
+
+@app.route("/api/fresh-start", methods=["POST"])
+@require_role("admin")
+def api_fresh_start():
+    """Reset the money side and/or start a new package for every active player.
+    With preview=true nothing is written and the response says what would change;
+    the real run needs the confirmation word (when money is reset), takes a backup
+    first, then does exactly what the preview showed."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "json"}), 400
+    st = db.get_settings()
+    o, err = _fresh_options(data, st)
+    if err:
+        return jsonify({"error": err}), 400
+    preview = _truthy(data.get("preview"))
+    if not preview and o["do_reset"] and str(data.get("confirm") or "").strip().upper() not in RESET_WORDS:
+        return jsonify({"error": "confirm"}), 400
+
+    backup = None
+    if not preview:
+        try:
+            backup = db.backup_db(tag="pre-fresh-start")
+        except Exception:
+            app.logger.exception("fresh start: backup failed")
+            backup = None
+        if not backup:
+            return jsonify({"error": "backup"}), 500     # no safety net, no changes
+        backup = os.path.basename(backup)
+
+    con = db.get_db()
+    try:
+        reset = pk = None
+        if o["do_reset"]:      # first, so a package that starts today keeps its price
+            reset = db.reset_money(con, keep_recurring=not o["drop_recurring"],
+                                   clear_attendance=o["clear_attendance"], cash_now=o["cash_now"],
+                                   dry_run=preview)
+        if o["do_packages"]:
+            pk = db.start_packages(con, o["start_date"], o["sessions"], o["price"], dry_run=preview)
+            pk["start_day"], pk["first_day"], pk["last_day"] = (
+                _weekday(pk["start"]), _weekday(pk["first"]), _weekday(pk["last"]))
+        out = {"ok": True, "preview": preview, "reset": reset, "packages": pk,
+               "drop_recurring": o["drop_recurring"], "clear_attendance": o["clear_attendance"],
+               "cash_now": o["cash_now"]}
+        if not preview:
+            now = db.get_settings()
+            out.update({"backup": backup, "cash": db.cash_balance(con, now),
+                        "opening_balance": float(now.get("opening_balance") or 0)})
+        return jsonify(out)
+    except Exception:
+        app.logger.exception("fresh start failed")
+        return jsonify({"error": "failed", "backup": backup}), 500
+    finally:
+        con.close()
 
 
 @app.route("/groups/save", methods=["POST"])

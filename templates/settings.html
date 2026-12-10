@@ -167,6 +167,62 @@
       {% endfor %}
     </div>
   </section>
+
+  <!-- fresh start: clear the money side and start everyone on a new package -->
+  <section class="sheet" id="fresh">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('fs_title') }}</h2></div>
+    <form id="freshForm" autocomplete="off">
+      <div class="sheet-bd"><p class="sub">{{ t('fs_hint') }}</p></div>
+
+      <div class="sheet-bd ledger-rule grid gap-2">
+        <label class="check"><input type="checkbox" name="do_reset" checked>
+          <span class="font-bold">{{ t('fs_step_money') }}</span></label>
+        <div data-opts="reset" class="grid gap-3">
+          <p class="sub">{{ t('fs_step_money_hint') }}</p>
+          <label class="field sm:max-w-[260px]"><span class="label">{{ t('fs_cash_now') }}</span>
+            <input name="cash_now" type="number" step="0.5" value="0" inputmode="decimal" class="inp num"></label>
+          <p class="sub">{{ t('fs_cash_now_hint') }}</p>
+          <label class="check"><input type="checkbox" name="drop_recurring"> {{ t('fs_drop_recurring') }}</label>
+          <label class="check"><input type="checkbox" name="clear_attendance"> {{ t('fs_clear_att') }}</label>
+        </div>
+      </div>
+
+      <div class="sheet-bd ledger-rule grid gap-2">
+        <label class="check"><input type="checkbox" name="do_packages" checked>
+          <span class="font-bold">{{ t('fs_step_pkg') }}</span></label>
+        <div data-opts="packages" class="grid gap-3">
+          <p class="sub">{{ t('fs_step_pkg_hint') }}</p>
+          <div class="grid grid-cols-3 gap-3">
+            <label class="field col-span-3 sm:col-span-1"><span class="label">{{ t('fs_start') }}</span>
+              <input name="start_date" type="date" value="{{ fresh.start }}" class="inp num"></label>
+            <label class="field"><span class="label">{{ t('fs_sessions') }}</span>
+              <input name="sessions" type="number" min="1" max="200" value="{{ fresh.sessions }}" inputmode="numeric" class="inp num"></label>
+            <label class="field"><span class="label">{{ t('fs_price') }}</span>
+              <input name="price" type="number" min="0" step="0.5" value="{{ '%g'|format(fresh.price) }}" inputmode="decimal" class="inp num"></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="sheet-bd ledger-rule flex flex-wrap items-center gap-3">
+        <button type="button" id="fsPreview" class="btn btn-line btn-sm">{{ icon('search','w-4 h-4') }}{{ t('fs_preview') }}</button>
+        <span id="fsMsg" class="text-[13px] text-bad" role="alert"></span>
+      </div>
+
+      <div id="fsPanel" class="ledger-rule hidden" aria-live="polite">
+        <div class="sheet-hd"><h3 class="label flex items-center gap-2">
+          <span id="fsOk" class="text-ok hidden">{{ icon('check','w-4 h-4') }}</span><span id="fsTitle">{{ t('fs_pv_title') }}</span></h3></div>
+        <div id="fsRows" class="rows"></div>
+        <div id="fsConfirm" class="sheet-bd ledger-rule grid gap-3">
+          <label class="field sm:max-w-[260px]" id="fsWordWrap"><span class="label" id="fsTypeLbl"></span>
+            <input id="fsWord" dir="auto" autocapitalize="characters" autocomplete="off" spellcheck="false" class="inp"></label>
+          <div><button type="button" id="fsRun" class="btn btn-danger btn-sm" disabled><span id="fsRunLbl">{{ t('fs_run_both') }}</span></button></div>
+        </div>
+        <div id="fsDone" class="sheet-bd ledger-rule hidden">
+          <button type="button" id="fsClose" class="btn btn-ink btn-sm">{{ t('fs_close') }}</button>
+        </div>
+      </div>
+    </form>
+  </section>
 </div>
 
 <template id="tplBundle">{{ bundle_row(none) }}</template>
@@ -180,5 +236,176 @@ function addRow(listId, tplId){
   document.getElementById(listId).appendChild(node);
   node.querySelector('input:not([type=hidden])')?.focus();
 }
+</script>
+<script>
+// Fresh start: preview first, then run. Everything from the server goes in with textContent.
+(function(){
+  const F = document.getElementById('freshForm');
+  if (!F) return;
+  const T = {{ {
+    'jd': t('fs_jd'), 'word': t('fs_word'), 'type': t('fs_type'), 'run': {'both': t('fs_run_both'), 'money': t('fs_run_money'), 'pkg': t('fs_run_pkg')}, 'running': t('fs_running'),
+    'previewTitle': t('fs_pv_title'), 'done': t('fs_done'), 'backup': t('fs_backup'),
+    'pvMoney': t('fs_pv_money'), 'pvPkg': t('fs_pv_pkg'), 'nothing': t('fs_pv_nothing'),
+    'payments': t('fs_r_payments'), 'payouts': t('fs_r_payouts'), 'expOne': t('fs_r_expenses_one'),
+    'expAll': t('fs_r_expenses_all'), 'events': t('fs_r_events'), 'prices': t('fs_r_prices'), 'was': t('fs_r_was'), 'unpaid': t('fs_r_unpaid'),
+    'att': t('fs_r_att'), 'coachAtt': t('fs_r_coach_att'), 'cashAfter': t('fs_r_cash'),
+    'pCreated': t('fs_p_created'), 'pPackage': t('fs_p_package'), 'pSessions': t('fs_p_sessions'),
+    'pStarts': t('fs_p_starts'), 'pFirst': t('fs_p_first'), 'pLast': t('fs_p_last'), 'pCollect': t('fs_p_collect'),
+    'pFrozen': t('fs_p_frozen'), 'pLeft': t('fs_p_left'), 'pPending': t('fs_p_pending'),
+    'pAlready': t('fs_p_already'), 'pRunning': t('fs_p_running'), 'pRunningHint': t('fs_p_running_hint'),
+    'pNone': t('fs_p_none'), 'pMore': t('fs_p_more'), 'pMade': t('fs_p_made'),
+    'err': {'nothing': t('fs_err_nothing'), 'date': t('fs_err_date'), 'sessions': t('fs_err_sessions'),
+            'price': t('fs_err_price'), 'cash': t('fs_err_cash'), 'confirm': t('fs_err_confirm'),
+            'backup': t('fs_err_backup'), 'failed': t('fs_err_failed'), 'failed_nobk': t('fs_err_failed_nobk'),
+            'network': t('fs_err_network'), 'auth': t('fs_err_auth'), 'json': t('fs_err_json')}
+  }|tojson }};
+  const DAYS = {};
+  {% for d in all_days %}DAYS[{{ d|tojson }}] = {{ t('day_' ~ d)|tojson }};
+  {% endfor %}
+  const WORDS = ['RESET', 'تصفير'];
+  const RTL = document.documentElement.dir === 'rtl';
+  const SEP = RTL ? '، ' : ', ';
+  const $ = id => document.getElementById(id);
+  const el = n => F.elements[n];
+  const rows = $('fsRows'), panel = $('fsPanel'), msg = $('fsMsg'), word = $('fsWord'),
+        run = $('fsRun'), runLbl = $('fsRunLbl'), prev = $('fsPreview');
+  let seen = null, busy = false, running = false, finished = false;
+
+  const fmt = n => Number(n).toLocaleString('en-US', {maximumFractionDigits: 2});
+  const jd = n => fmt(n) + ' ' + T.jd;
+  const fill = (s, o) => String(s).replace(/\{(\w+)\}/g, (m, k) => (k in o ? o[k] : m));
+  const dmy = (iso, day) => { if (!iso) return '-'; const p = iso.split('-');
+    return (DAYS[day] || '') + ' ' + p[2] + '/' + p[1] + '/' + p[0]; };
+
+  function opts(){
+    return {do_reset: el('do_reset').checked, do_packages: el('do_packages').checked,
+            drop_recurring: el('drop_recurring').checked, clear_attendance: el('clear_attendance').checked,
+            cash_now: el('cash_now').value, start_date: el('start_date').value,
+            sessions: el('sessions').value, price: el('price').value};
+  }
+  const key = () => JSON.stringify(opts());
+  const runText = o => (o.do_reset && o.do_packages) ? T.run.both : (o.do_reset ? T.run.money : T.run.pkg);
+  const wordOk = () => WORDS.includes(word.value.trim().toUpperCase());
+
+  function sync(){
+    if (finished) return;
+    const o = opts();
+    F.querySelector('[data-opts=reset]').classList.toggle('hidden', !o.do_reset);
+    F.querySelector('[data-opts=packages]').classList.toggle('hidden', !o.do_packages);
+    $('fsWordWrap').classList.toggle('hidden', !o.do_reset);
+    const ready = seen !== null && seen === key();
+    panel.classList.toggle('hidden', !ready);
+    prev.disabled = busy || !(o.do_reset || o.do_packages);
+    runLbl.textContent = running ? T.running : runText(o);
+    run.disabled = busy || !(ready && (!o.do_reset || wordOk()));
+  }
+
+  // values follow the page direction (not the app's LTR-forcing .num), so an Arabic
+  // "8 حصة · 20 د.أ" reads in the right order instead of coming out scrambled
+  function line(label, value){
+    const r = document.createElement('div'); r.className = 'row'; r.style.minHeight = '40px';
+    const a = document.createElement('span'); a.className = 'flex-1 text-[13.5px]'; a.textContent = label;
+    const b = document.createElement('span'); b.className = 'tabular-nums font-semibold text-end'; b.textContent = value;
+    r.append(a, b); rows.append(r);
+  }
+  // a file name is long and always left-to-right: give it its own line under the label
+  function block(label, value){
+    const r = document.createElement('div'); r.className = 'px-4 py-3';
+    const a = document.createElement('div'); a.className = 'sub'; a.textContent = label;
+    const b = document.createElement('div'); b.className = 'num text-[12px] font-semibold break-all mt-0.5';
+    b.dir = 'ltr'; b.style.textAlign = RTL ? 'right' : 'left'; b.textContent = value;
+    r.append(a, b); rows.append(r);
+  }
+  function head(text){ const h = document.createElement('div'); h.className = 'label px-4 pt-3 pb-1'; h.textContent = text; rows.append(h); }
+  function note(text){ const p = document.createElement('p'); p.className = 'sub px-4 py-2'; p.textContent = text; rows.append(p); }
+
+  function render(d){
+    rows.replaceChildren();
+    const R = d.reset, P = d.packages;
+    if (R) {
+      head(T.pvMoney);
+      let any = false;
+      [[T.payments, R.payments, R.payments_sum], [T.payouts, R.payouts, R.payouts_sum],
+       [d.drop_recurring ? T.expAll : T.expOne, R.expenses, R.expenses_sum], [T.events, R.events, R.events_sum]
+      ].forEach(x => { if (x[1]) { any = true; line(x[0], x[1] + ' · ' + jd(x[2])); } });
+      if (R.prices) { any = true; line(T.prices, R.prices + ' · ' + fill(T.was, {s: fmt(R.prices_sum)})); }
+      if (R.unpaid) { any = true; line(T.unpaid, R.unpaid + ' · ' + jd(R.unpaid_sum)); }
+      if (R.attendance) { any = true; line(T.att, R.attendance); }
+      if (R.coach_attendance) { any = true; line(T.coachAtt, R.coach_attendance); }
+      if (!any) note(T.nothing);
+      line(T.cashAfter, jd(d.cash !== undefined ? d.cash : d.cash_now));
+    }
+    if (P) {
+      head(T.pvPkg);
+      line(d.preview ? T.pCreated : T.pMade, P.created);
+      if (!P.created) note(T.pNone);
+      line(T.pPackage, fill(T.pSessions, {n: P.sessions, p: fmt(P.price)}));
+      line(T.pStarts, dmy(P.start, P.start_day));
+      line(T.pFirst, dmy(P.first, P.first_day));
+      line(T.pLast, dmy(P.last, P.last_day));
+      line(T.pCollect, jd(P.created * P.price));
+      if (P.frozen) {
+        line(T.pFrozen, P.frozen);
+        const shown = P.frozen_names.slice(0, 10).join(SEP);
+        const more = P.frozen_names.length > 10 ? ' ' + fill(T.pMore, {n: P.frozen_names.length - 10}) : '';
+        note(shown + more);
+      }
+      if (P.left) line(T.pLeft, P.left);
+      if (P.pending) line(T.pPending, P.pending);
+      if (P.already) line(T.pAlready, P.already);
+      if (P.running) { line(T.pRunning, P.running); note(T.pRunningHint); }
+    }
+  }
+
+  async function call(previewOnly){
+    let r;
+    try {
+      r = await fetch('/api/fresh-start', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(Object.assign(opts(), {preview: previewOnly, confirm: word.value}))});
+    } catch (e) { return {error: 'network'}; }
+    let d = {};
+    try { d = await r.json(); } catch (e) {}
+    if (r.status === 401) return {error: 'auth'};
+    if (!r.ok || d.ok !== true) return d.error ? d : {error: 'json'};
+    return d;
+  }
+  function errText(d){
+    if (d.error === 'failed') return d.backup ? fill(T.err.failed, {f: d.backup}) : T.err.failed_nobk;
+    return T.err[d.error] || T.err.json;
+  }
+
+  prev.addEventListener('click', async () => {
+    msg.textContent = ''; busy = true; sync();
+    const k = key();
+    const d = await call(true);
+    busy = false;
+    if (d.ok !== true) { seen = null; msg.textContent = errText(d); sync(); return; }
+    seen = k; render(d); sync();
+    panel.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+  });
+
+  run.addEventListener('click', async () => {
+    msg.textContent = ''; busy = true; running = true; sync();
+    const d = await call(false);
+    busy = false; running = false; runLbl.textContent = runText(opts());
+    if (d.ok !== true) { msg.textContent = errText(d); sync(); return; }
+    finished = true;
+    $('fsTitle').textContent = T.done;
+    $('fsOk').classList.remove('hidden');
+    render(d);
+    block(T.backup, d.backup);
+    $('fsConfirm').classList.add('hidden'); $('fsDone').classList.remove('hidden');
+    F.querySelectorAll('input, button:not(#fsClose)').forEach(x => { x.disabled = true; });
+    // the settings form above still shows the old opening cash: refresh it so a later Save cannot undo the reset
+    const ob = document.querySelector('#settingsForm [name=opening_balance]');
+    if (d.reset && ob && typeof d.opening_balance === 'number') ob.value = d.opening_balance;
+  });
+
+  $('fsClose').addEventListener('click', () => { history.replaceState(null, '', '#fresh'); location.reload(); });
+  F.addEventListener('submit', e => e.preventDefault());
+  F.addEventListener('input', sync); F.addEventListener('change', sync);
+  $('fsTypeLbl').textContent = fill(T.type, {w: T.word});
+  sync();
+})();
 </script>
 {% endblock %}

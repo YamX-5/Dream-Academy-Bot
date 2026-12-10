@@ -83,3 +83,30 @@ Cloudflare tunnel). Use it as a fallback or for testing. Note that local and
 online are **two separate databases** — pick one as the real one. If you move
 to PythonAnywhere, do it before entering real data, or upload your local
 `academy.db` once via the Files tab.
+
+## Part 4 — Fresh start (reset money, start new packages)
+
+Settings, scroll to the bottom, **Fresh start**. Admin only.
+
+- **Reset money** removes every payment, coach pay-out, one-off expense and event income,
+  and stops sessions attended before today without a package counting as owed.
+  Players, groups, coaches, attendance and the dates of every package stay. Packages that
+  already started are set to 0 JD so nobody shows a debt for them. Monthly costs (rent)
+  stay unless you tick "Also remove monthly costs". The cash figure restarts from the
+  number you type, and coach salaries are tracked again from the current month.
+- **Start new packages** gives every *active* player a new package (default 12 sessions,
+  20 JD, starting the coming Monday), unpaid until a payment is recorded. Frozen, left and
+  pending players are skipped. Running it twice does not create duplicates.
+- **Preview** shows exactly what will change. The run button only unlocks after a preview
+  and, when money is reset, after typing `RESET`.
+- A backup is saved first as `backups/academy-<date>-<time>-pre-fresh-start.db`. Daily
+  backups are pruned after 30 days; these one-off backups are never deleted automatically.
+- Receipt numbers carry on after the last one issued, so a number is never used twice.
+
+**To undo:** PythonAnywhere, Files tab, `dream-academy-manager/backups/`. Download the
+`pre-fresh-start` file for safety, then copy it over `academy.db` (keep a copy of the
+current `academy.db` first) and press **Reload** on the Web tab.
+
+**After pulling an update:** Bash console, `cd dream-academy-manager && git pull`, then
+**Reload** on the Web tab. The sidebar footer shows the build date, so you can check the
+new version is live.

@@ -2,6 +2,7 @@
 """Dream Academy Manager, SQLite layer: schema, seed data, helpers, backups."""
 import json
 import os
+import re
 import shutil
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -35,6 +36,13 @@ DEFAULT_SETTINGS = {
     "closed_days": [],
     # cash in the box before the app started tracking (for the running balance)
     "opening_balance": 0,
+    # set by a fresh start: cancels out the costs the calendar still attributes to
+    # months before it (rent, salaries), so the cash figure reads what really is in
+    # the box and "opening cash" above stays the number the admin typed
+    "cash_adjust": 0,
+    # set by a fresh start: sessions before this date never count as unpaid, so the
+    # old uncovered sessions that a reset forgave do not come back when flags are rebuilt
+    "unpaid_from": "",
     # quick "log a session" costs: each is priced per booking / per unit and
     # entered with a quantity (3 groups = 3 court bookings)
     "cost_presets": [
@@ -495,12 +503,13 @@ def refresh_unpaid(con, player_id, settings=None):
     subs = con.execute("SELECT * FROM subscriptions WHERE player_id=?", (player_id,)).fetchall()
     periods = [(_d(s["start_date"]), _d(sub_progress(con, s, settings)["expiry"])) for s in subs]
     skip = _freeze_skipper(freeze_ranges(con, player_id))
+    floor = settings.get("unpaid_from") or ""
     for a in con.execute("SELECT id, session_date, status, unpaid, COALESCE(trial,0) trial "
                          "FROM attendance WHERE player_id=?", (player_id,)).fetchall():
         d = _d(a["session_date"])
         covered = any(s <= d <= e for s, e in periods)
         want = 1 if (a["status"] == "present" and not a["trial"] and not covered
-                     and not (skip and skip(d))) else 0
+                     and not (skip and skip(d)) and a["session_date"] >= floor) else 0
         if want != a["unpaid"]:
             con.execute("UPDATE attendance SET unpaid=? WHERE id=?", (want, a["id"]))
     con.commit()
@@ -513,6 +522,15 @@ def next_receipt_no(con):
         "SELECT receipt_no FROM payments WHERE receipt_no LIKE ? ORDER BY id DESC LIMIT 1", (prefix + "%",)
     ).fetchone()
     n = int(row["receipt_no"].split("-")[-1]) + 1 if row else 1
+    # a money reset deletes the old receipts; numbering carries on after the last
+    # one it removed so a receipt number is never handed out twice
+    try:
+        s = con.execute("SELECT data FROM settings WHERE id=1").fetchone()
+        floor = (json.loads(s["data"]).get("receipt_floor") or {}) if s else {}
+        if floor.get("year") == year:
+            n = max(n, int(floor.get("n") or 0) + 1)
+    except (ValueError, TypeError, KeyError):
+        pass
     return f"{prefix}{n:04d}"
 
 
@@ -656,7 +674,7 @@ def mark_attendance(con, player_id, session_date, group_id, status, marked_by=""
             con.execute("UPDATE players SET trial_used=1 WHERE id=?", (player_id,))
             trial = 1
         else:
-            unpaid = 1
+            unpaid = 1 if str(session_date) >= (st.get("unpaid_from") or "") else 0
 
     now = datetime.now().isoformat(timespec="seconds")
     if existing:
@@ -1048,7 +1066,8 @@ def cash_balance(con, settings=None):
         out += month_expense_total(con, m, settings)
         if m < tracked:
             out += month_salaries(con, m)   # settled before payouts were tracked
-    return round(float(settings.get("opening_balance") or 0) + paid_in - paid_out - out, 2)
+    return round(float(settings.get("opening_balance") or 0) + float(settings.get("cash_adjust") or 0)
+                 + paid_in - paid_out - out, 2)
 
 
 def month_projection(con, settings=None):
@@ -1110,17 +1129,177 @@ def add_pending_player(con, full_name, group_id, guardian_phone="", gender="M",
     return cur.lastrowid
 
 
+# ---------- fresh start: reset money + start new packages ----------
+
+def next_monday(today=None):
+    """The coming Monday (today, when today is a Monday)."""
+    t = today or date.today()
+    return t + timedelta(days=(7 - t.weekday()) % 7)
+
+
+def _count_sum(con, sql, args=()):
+    r = con.execute(sql, args).fetchone()
+    return int(r[0] or 0), round(float(r[1] or 0), 2)
+
+
+def reset_money(con, keep_recurring=True, clear_attendance=False, cash_now=0.0, dry_run=False):
+    """Clear the money side for a clean start; returns what was (or, with
+    dry_run, would be) removed.
+
+    Removed: every payment, coach pay-out and expense (monthly costs such as rent
+    stay unless keep_recurring is False) and the sponsorship amount on events (the
+    events themselves stay). Sessions attended before today without a valid package
+    stop counting as owed (the attendance itself stays; "unpaid_from" keeps it that
+    way when flags are rebuilt). Players, groups, coaches and the dates and sessions
+    of every package stay. Packages that have already started get their price set to 0,
+    otherwise wiping the payments would make everyone look like they owe for old
+    packages. Attendance history is only cleared when asked.
+
+    The cash in the box is re-based to `cash_now`, coach salary tracking restarts
+    this month, and receipt numbers carry on after the last one issued."""
+    today = date.today()
+    exp_where = " WHERE COALESCE(recurring,0)=0" if (keep_recurring and _has_recurring(con)) else ""
+    c = {}
+    c["payments"], c["payments_sum"] = _count_sum(con, "SELECT COUNT(*), SUM(amount) FROM payments")
+    c["payouts"], c["payouts_sum"] = _count_sum(con, "SELECT COUNT(*), SUM(amount) FROM salary_payouts")
+    c["expenses"], c["expenses_sum"] = _count_sum(con, "SELECT COUNT(*), SUM(amount) FROM expenses" + exp_where)
+    c["events"], c["events_sum"] = _count_sum(
+        con, "SELECT COUNT(*), SUM(amount) FROM events WHERE amount IS NOT NULL AND amount<>0")
+    c["prices"], c["prices_sum"] = _count_sum(
+        con, "SELECT COUNT(*), SUM(price) FROM subscriptions WHERE COALESCE(price,0)>0 AND start_date<=?",
+        (today.isoformat(),))
+    c["attendance"] = c["coach_attendance"] = 0
+    if clear_attendance:
+        c["attendance"] = con.execute("SELECT COUNT(*) FROM attendance").fetchone()[0]
+        c["coach_attendance"] = con.execute("SELECT COUNT(*) FROM coach_attendance").fetchone()[0]
+    st = get_settings()          # read before the first write so no second connection waits on us
+    # sessions someone attended without a valid package are counted as owed; those from
+    # before today are forgiven too (and stay forgiven when flags are rebuilt), otherwise
+    # old debts would reappear next to the clean slate
+    c["unpaid"] = c["unpaid_players"] = 0
+    if not clear_attendance:
+        n, players = con.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT a.player_id) FROM attendance a JOIN players p ON p.id=a.player_id "
+            "WHERE a.unpaid=1 AND a.session_date<? AND p.status!='left'", (today.isoformat(),)).fetchone()
+        c["unpaid"], c["unpaid_players"] = int(n or 0), int(players or 0)
+    per_session = float(st.get("monthly_price") or 0) / max(1, int(st.get("sessions_per_month") or 12))
+    c["unpaid_sum"] = round(c["unpaid"] * per_session, 2)
+    if dry_run:
+        return c
+
+    year = today.year
+    last = 0
+    for r in con.execute("SELECT receipt_no FROM payments WHERE receipt_no LIKE ?",
+                         (f"DA-{year}-%",)).fetchall():
+        try:
+            last = max(last, int(str(r["receipt_no"]).split("-")[-1]))
+        except ValueError:
+            pass
+    floor = st.get("receipt_floor") or {}
+    if floor.get("year") == year:
+        last = max(last, int(floor.get("n") or 0))
+
+    con.execute("DELETE FROM payments")
+    con.execute("DELETE FROM salary_payouts")
+    con.execute("DELETE FROM expenses" + exp_where)
+    con.execute("UPDATE events SET amount=NULL WHERE amount IS NOT NULL")
+    con.execute("UPDATE subscriptions SET price=0 WHERE start_date<=?", (today.isoformat(),))
+    con.execute("UPDATE attendance SET unpaid=0 WHERE unpaid=1 AND session_date<?", (today.isoformat(),))
+    if clear_attendance:
+        con.execute("DELETE FROM attendance")
+        con.execute("DELETE FROM coach_attendance")
+
+    st["receipt_floor"] = {"year": year, "n": last}
+    st["salary_tracking_from"] = today.strftime("%Y-%m")
+    st["unpaid_from"] = today.isoformat()
+    st["opening_balance"] = 0
+    st["cash_adjust"] = 0
+    # what is left of the past is only costs the calendar still attributes to earlier
+    # months (monthly rent, coach salaries). Cancel them in the hidden cash_adjust so
+    # the box reads exactly what was typed and "Opening cash" in Settings shows it too
+    base = cash_balance(con, st)
+    st["opening_balance"] = round(float(cash_now or 0), 2)
+    st["cash_adjust"] = round(-base, 2)
+    con.execute("UPDATE settings SET data=? WHERE id=1", (json.dumps(st, ensure_ascii=False),))
+    con.commit()
+    return c
+
+
+def start_packages(con, start_date, sessions_total=None, price=None, dry_run=False):
+    """Give every active (not frozen) player a new package starting on start_date,
+    unpaid until a payment is recorded. Frozen, left and pending players are skipped,
+    and so is anyone who already has a package starting that day with the same
+    number of sessions, so running it twice does no harm."""
+    st = get_settings()
+    start = _d(start_date)
+    n = int(sessions_total if sessions_total not in (None, "") else st["sessions_per_month"])
+    price = float(price if price not in (None, "") else st["monthly_price"])
+    dates = session_dates(start, n, st)
+    out = {"start": start.isoformat(), "sessions": n, "price": price,
+           "first": dates[0].isoformat() if dates else None,
+           "last": dates[-1].isoformat() if dates else None,
+           "created": 0, "frozen": 0, "frozen_names": [], "left": 0, "pending": 0,
+           "already": 0, "running": 0}
+    for p in con.execute("SELECT id, full_name, status FROM players ORDER BY full_name").fetchall():
+        status = p["status"] or "active"
+        if status == "frozen":
+            out["frozen"] += 1
+            out["frozen_names"].append(p["full_name"])
+            continue
+        if status == "left":
+            out["left"] += 1
+            continue
+        if status == "pending":
+            out["pending"] += 1
+            continue
+        if con.execute("SELECT 1 FROM subscriptions WHERE player_id=? AND start_date=? AND sessions_total=?",
+                       (p["id"], start.isoformat(), n)).fetchone():
+            out["already"] += 1
+            continue
+        for s in con.execute("SELECT * FROM subscriptions WHERE player_id=?", (p["id"],)).fetchall():
+            if _d(s["start_date"]) <= start <= _d(sub_progress(con, s, st)["expiry"]):
+                out["running"] += 1      # an older package is still running that day
+                break
+        out["created"] += 1
+        if not dry_run:
+            create_subscription(con, p["id"], start.isoformat(), price=price, sessions_total=n, amount=0)
+    return out
+
+
 # ---------- backups ----------
 
-def backup_db(force=False):
-    """Copy academy.db to backups/academy-YYYY-MM-DD.db; keep last 30."""
+_DAILY_BACKUP = re.compile(r"^academy-\d{4}-\d{2}-\d{2}\.db$")
+
+
+def backup_db(force=False, tag=None):
+    """Copy academy.db into backups/. The daily copy is academy-YYYY-MM-DD.db (the
+    last 30 are kept). With `tag` it makes an extra one-off copy, for example right
+    before a reset, that is never deleted automatically."""
     if not os.path.exists(DB_PATH):
         return None
     os.makedirs(BACKUP_DIR, exist_ok=True)
+    if tag:
+        safe = re.sub(r"[^a-z0-9-]+", "-", str(tag).lower()).strip("-") or "manual"
+        stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
+        target = os.path.join(BACKUP_DIR, f"academy-{stamp}-{safe}.db")
+        n = 1
+        while os.path.exists(target):    # never overwrite an earlier safety copy
+            n += 1
+            target = os.path.join(BACKUP_DIR, f"academy-{stamp}-{safe}-{n}.db")
+        src = sqlite3.connect(DB_PATH)
+        try:
+            dst = sqlite3.connect(target)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        return target
     target = os.path.join(BACKUP_DIR, f"academy-{today_str()}.db")
     if force or not os.path.exists(target):
         shutil.copy2(DB_PATH, target)
-    files = sorted(f for f in os.listdir(BACKUP_DIR) if f.startswith("academy-") and f.endswith(".db"))
+    files = sorted(f for f in os.listdir(BACKUP_DIR) if _DAILY_BACKUP.match(f))
     for old in files[:-30]:
         os.remove(os.path.join(BACKUP_DIR, old))
     return target
