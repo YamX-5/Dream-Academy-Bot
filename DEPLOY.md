@@ -103,10 +103,13 @@ Settings, scroll to the bottom, **Fresh start**. Admin only.
   backups are pruned after 30 days; these one-off backups are never deleted automatically.
 - Receipt numbers carry on after the last one issued, so a number is never used twice.
 
-**To undo:** PythonAnywhere, Files tab, `dream-academy-manager/backups/`. Download the
-`pre-fresh-start` file for safety, then copy it over `academy.db` (keep a copy of the
-current `academy.db` first) and press **Reload** on the Web tab.
+**To undo:** PythonAnywhere, Files tab, open your Dream Academy folder (the *Source code*
+path on the Web tab) and then `backups/`. Download the `pre-fresh-start` file for safety,
+then copy it over `academy.db` (keep a copy of the current `academy.db` first) and press
+**Reload** on the Web tab.
 
-**After pulling an update:** Bash console, `cd dream-academy-manager && git pull`, then
-**Reload** on the Web tab. The sidebar footer shows the build date, so you can check the
-new version is live.
+**After pulling an update:** Bash console, type `ls` to see your folders, `cd` into the
+Dream Academy one (copy its name exactly, capitals count; it is the *Source code* path on
+the Web tab) and run `git pull`, then **Reload** on the Web tab. If `git pull` says "not a
+git repository", the app was uploaded as files rather than cloned. The sidebar footer shows
+the build date, so you can check the new version is live.
