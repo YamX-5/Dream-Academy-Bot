@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Dream Academy Manager, SQLite layer: schema, seed data, helpers, backups."""
+import copy
 import json
 import os
 import secrets
@@ -8,6 +9,7 @@ import sqlite3
 import time
 import unicodedata
 from datetime import date, datetime, timedelta
+from contextvars import ContextVar
 from functools import lru_cache
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -179,10 +181,25 @@ CREATE TABLE IF NOT EXISTS login_fails (
 EXP_ONCE, EXP_MONTHLY, EXP_PER_SESSION = 0, 1, 2
 
 
+# The settings, while a page is only being read (GET), else None. A reading connection then
+# takes the file lock once instead of once per query, which matters on a web host's network
+# disk. The settings are loaded up front because a page must never open a second connection
+# while it holds that lock: next to a waiting writer the two would block each other.
+READING = ContextVar("reading", default=None)
+
+
+def start_request(reading):
+    READING.set(None)
+    if reading:
+        READING.set(get_settings())
+
+
 def get_db():
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
+    if READING.get() is not None:
+        con.execute("BEGIN")
     return con
 
 
@@ -258,6 +275,8 @@ def _migrate(con):
 
 
 def get_settings():
+    if READING.get() is not None:
+        return copy.deepcopy(READING.get())
     con = get_db()
     row = con.execute("SELECT data FROM settings WHERE id=1").fetchone()
     con.close()
@@ -445,7 +464,7 @@ def frozen_on(con, player_id, d):
 
 # ----- subscriptions -----
 
-def sub_progress(con, sub, settings=None):
+def sub_progress(con, sub, settings=None, freezes=None):
     """Calendar-based progress for a subscription.
 
     Sessions are the next `sessions_total` training days from start_date, using
@@ -459,7 +478,7 @@ def sub_progress(con, sub, settings=None):
     paused = int(sub["paused_days"]) if ("paused_days" in sub.keys() and sub["paused_days"]) else 0
     today = date.today()
     sched = session_dates(sub["start_date"], total, settings,
-                          freeze_ranges(con, sub["player_id"]))
+                          freeze_ranges(con, sub["player_id"]) if freezes is None else freezes)
     if sched:
         expiry_iso = (sched[-1] + timedelta(days=paused)).isoformat()
         cutoff = today - timedelta(days=paused)
@@ -482,12 +501,13 @@ def get_active_subscription(con, player_id, settings=None):
         "SELECT * FROM subscriptions WHERE player_id=? ORDER BY start_date DESC, id DESC",
         (player_id,)).fetchall()
     today = date.today()
-    progs = [(s, sub_progress(con, s, settings)) for s in subs]
+    freezes = freeze_ranges(con, player_id) if subs else []
+    progs = [(s, sub_progress(con, s, settings, freezes)) for s in subs]
     live = [s for s, p in progs if p["active"]]
     # the package running today wins; otherwise the next one waiting to start
     current = [s for s in live if _d(s["start_date"]) <= today]
     found = current[0]["id"] if current else (live[-1]["id"] if live else None)
-    dirty = False
+    changes = []
     for s, prog in progs:
         if s["id"] == found:
             new_status = "active"
@@ -496,11 +516,13 @@ def get_active_subscription(con, player_id, settings=None):
         else:
             new_status = "finished" if prog["used"] >= prog["total"] else "expired"
         if (s["sessions_used"] != prog["used"] or s["expiry_date"] != prog["expiry"] or s["status"] != new_status):
-            con.execute("UPDATE subscriptions SET sessions_used=?, expiry_date=?, status=? WHERE id=?",
-                        (prog["used"], prog["expiry"], new_status, s["id"]))
-            dirty = True
-    if dirty:
+            changes.append((prog["used"], prog["expiry"], new_status, s["id"]))
+    if changes:
+        con.commit()        # let go of the read lock first, so the write can wait its turn
+        con.executemany("UPDATE subscriptions SET sessions_used=?, expiry_date=?, status=? WHERE id=?", changes)
         con.commit()
+        if READING.get() is not None:
+            con.execute("BEGIN")
     return con.execute("SELECT * FROM subscriptions WHERE id=?", (found,)).fetchone() if found else None
 
 
@@ -1261,6 +1283,7 @@ def ensure_accounts(con):
     rows = con.execute("SELECT id, full_name FROM players WHERE username IS NULL ORDER BY id").fetchall()
     if not rows:
         return
+    con.commit()        # let go of the read lock before writing
     taken = {r["username"] for r in con.execute("SELECT username FROM players WHERE username IS NOT NULL")}
     for p in rows:
         parts = (p["full_name"] or "").split()

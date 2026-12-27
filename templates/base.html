@@ -178,6 +178,8 @@
   // close any open <details> menu when clicking outside it
   document.addEventListener('click', e => { document.querySelectorAll('details.relative[open]').forEach(d => { if(!d.contains(e.target)) d.removeAttribute('open'); }); });
 </script>
+{# start loading a tab the moment the finger touches it (Chrome/Android; others ignore it) #}
+<script type="speculationrules">{"prefetch": [{"where": {"selector_matches": ".navlink"}, "eagerness": "conservative"}]}</script>
 {% include "_install.html" %}
 {% if staff %}
 <script>

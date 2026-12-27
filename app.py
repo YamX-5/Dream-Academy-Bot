@@ -56,7 +56,7 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.json.ensure_ascii = False
 
 # bump this string whenever the UI changes so you can confirm a fresh load
-BUILD = "v15.1 · 2026-12-28"
+BUILD = "v15.2 · 2026-12-28"
 # changes whenever a stylesheet or font does, so phones can keep them for good
 ASSET_V = int(max(e.stat().st_mtime for e in os.scandir(os.path.join(BASE_DIR, "static"))))
 
@@ -194,6 +194,14 @@ def logout():
 
 @app.before_request
 def daily_backup_hook():
+    db.start_request(reading=False)
+    try:
+        _daily_backup()
+    finally:
+        db.start_request(reading=request.method in ("GET", "HEAD") and not request.path.startswith("/static/"))
+
+
+def _daily_backup():
     t = date.today().isoformat()
     if _last_backup_check["date"] != t:
         _last_backup_check["date"] = t
