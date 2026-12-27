@@ -5,18 +5,39 @@
 {% block content %}
 <div class="stack max-w-[820px]">
   <div><h1 class="h-page">{{ t('lg_title') }}</h1><p class="sub mt-1">{{ t('lg_sub') }}</p></div>
+  {% if error in ('taken', 'empty') %}<div class="sheet px-[18px] py-4 text-bad font-semibold" role="alert">{{ t('lg_err_' ~ error) }}</div>{% endif %}
   <section class="sheet"><div class="row">
-    <div class="flex-1 min-w-0"><div class="label">{{ t('lg_link') }}</div><div class="num text-accent truncate" id="portalUrl">{{ url }}</div></div>
+    <div class="flex-1 min-w-0"><div class="label">{{ t('lg_link') }}</div><div class="text-accent font-semibold break-all" id="portalUrl" dir="ltr">{{ url }}</div></div>
     <button type="button" class="btn btn-line btn-sm" onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('portalUrl').textContent).then(() => toast({{ t('c_link_copied')|tojson|forceescape }}))">{{ t('c_copy_link') }}</button>
   </div></section>
-  <section class="sheet"><div class="rows">
+  <section class="sheet">
+    <div class="sheet-bd"><input type="search" class="inp" placeholder="{{ t('search_ph') }}" aria-label="{{ t('search_ph') }}"
+      oninput="const q=this.value.trim().toLowerCase(); document.querySelectorAll('[data-find]').forEach(r => r.hidden = !r.dataset.find.includes(q))"></div>
+    <div class="rows ledger-rule">
     {% for r in rows %}
-    <div class="row">
-      <a href="/players/{{ r.id }}#login" class="flex items-center gap-3 flex-1 min-w-0">{{ initials(r.full_name) }}
-        <span class="min-w-0"><span class="block font-semibold truncate">{{ r.full_name }}</span><span class="block sub truncate"><bdi>{{ r.username }}</bdi></span></span></a>
-      <div class="end"><span class="tag {{ 'tag-ok' if r.pw_hash else 'tag-mute' }}">{{ t('lg_changed') if r.pw_hash else t('lg_default') }}</span>
-        {% if r.wa %}<a href="{{ r.wa }}" target="_blank" rel="noopener" class="btn btn-wa btn-sm btn-icon" title="{{ t('lg_send') }}" aria-label="{{ t('lg_send') }}">{{ icon('whatsapp','w-4 h-4') }}</a>{% endif %}</div>
-    </div>
+    <details data-find="{{ (r.full_name ~ ' ' ~ r.username)|lower }}">
+      <summary class="row">
+        <span class="hidden sm:block">{{ initials(r.full_name) }}</span>
+        <div class="flex-1 min-w-0">
+          <div class="font-semibold pname"><bdi>{{ r.full_name }}</bdi></div>
+          <div class="sub">{{ t('pt_username') }}: <bdi class="text-ink font-semibold">{{ r.username }}</bdi></div>
+          <div class="sub">{{ t('pt_password') }}: <span class="text-ink font-semibold">{{ t('lg_changed') if r.pw_hash else '1234' }}</span></div>
+        </div>
+        <span class="text-accent font-semibold text-[15px]">{{ t('edit') }}</span>
+      </summary>
+      <div class="sheet-bd grid gap-3 bg-card2">
+        <form method="post" action="/players/{{ r.id }}/username" class="flex gap-2 items-end">
+          <label class="field flex-1"><span class="label">{{ t('lg_edit_user') }}</span>
+            <input name="username" value="{{ r.username }}" required maxlength="30" autocapitalize="none" autocorrect="off" spellcheck="false" class="inp !bg-card"></label>
+          <button class="btn btn-ink">{{ t('save') }}</button>
+        </form>
+        <div class="flex gap-2 flex-wrap">
+          {% if r.wa %}<a href="{{ r.wa }}" target="_blank" rel="noopener" class="btn btn-wa btn-sm">{{ icon('whatsapp','w-4 h-4') }}{{ t('lg_send') }}</a>{% endif %}
+          {% if r.pw_hash %}<form method="post" action="/players/{{ r.id }}/reset-login" onsubmit="return confirm({{ t('lg_confirm_reset')|tojson|forceescape }})"><input type="hidden" name="back" value="1"><button class="btn btn-line btn-sm">{{ t('lg_reset') }}</button></form>{% endif %}
+          <a href="/players/{{ r.id }}" class="btn btn-line btn-sm">{{ t('lg_open_player') }}</a>
+        </div>
+      </div>
+    </details>
     {% else %}<div class="empty">{{ t('lg_none') }}</div>{% endfor %}
   </div></section>
 </div>

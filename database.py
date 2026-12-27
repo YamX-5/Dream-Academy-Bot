@@ -8,6 +8,7 @@ import sqlite3
 import time
 import unicodedata
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "academy.db")
@@ -240,6 +241,8 @@ def _migrate(con):
         if col not in cols:
             con.execute(f"ALTER TABLE players ADD COLUMN {col} TEXT")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_players_username ON players(username)")
+    for table in ("subscriptions", "payments", "player_freezes"):
+        con.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_player ON {table}(player_id)")
     # players frozen before freeze periods existed get an open freeze row
     for p in con.execute("SELECT id, frozen_at FROM players WHERE status='frozen' AND frozen_at IS NOT NULL").fetchall():
         has = con.execute("SELECT 1 FROM player_freezes WHERE player_id=? AND end_date IS NULL",
@@ -373,16 +376,21 @@ def scheduled_session_dates(start_iso, count, wds):
     return out
 
 
-def session_dates(start, count, settings=None, skip=None):
+def session_dates(start, count, settings=None, freezes=()):
     """The next `count` real sessions on/after `start`: training days per the
-    schedule in force on each date, minus closed days and any date `skip(d)`
-    rejects (a player's freeze)."""
+    schedule in force on each date, minus closed days and the player's freezes."""
     settings = settings or get_settings()
-    entries = schedule_entries(settings)
-    closed = closed_dates(settings)
+    return list(_session_dates(_d(start), count, tuple((d, frozenset(w)) for d, w in schedule_entries(settings)),
+                               frozenset(closed_dates(settings)), tuple(freezes), date.today()))
+
+
+@lru_cache(maxsize=8192)
+def _session_dates(d, count, entries, closed, freezes, today):
+    """Pure walk over the calendar. One page asks for the same package many times;
+    `today` is in the key because an open freeze runs up to today."""
     if count <= 0 or not any(w for _, w in entries):
-        return []
-    d = _d(start)
+        return ()
+    skip = _freeze_skipper(freezes)
     out = []
     for _ in range(3660):
         if d.weekday() in weekdays_on(entries, d) and d not in closed and not (skip and skip(d)):
@@ -390,7 +398,7 @@ def session_dates(start, count, settings=None, skip=None):
             if len(out) >= count:
                 break
         d += timedelta(days=1)
-    return out
+    return tuple(out)
 
 
 def sessions_between(d1, d2, settings=None):
@@ -451,7 +459,7 @@ def sub_progress(con, sub, settings=None):
     paused = int(sub["paused_days"]) if ("paused_days" in sub.keys() and sub["paused_days"]) else 0
     today = date.today()
     sched = session_dates(sub["start_date"], total, settings,
-                          _freeze_skipper(freeze_ranges(con, sub["player_id"])))
+                          freeze_ranges(con, sub["player_id"]))
     if sched:
         expiry_iso = (sched[-1] + timedelta(days=paused)).isoformat()
         cutoff = today - timedelta(days=paused)
@@ -840,8 +848,7 @@ def restart_finance(con):
     if not can_restart():
         return
     con.commit()
-    os.makedirs(BACKUP_DIR, exist_ok=True)
-    shutil.copy2(DB_PATH, os.path.join(BACKUP_DIR, f"before-restart-{datetime.now():%Y-%m-%d-%H%M%S}.db"))
+    _safety_copy("before-restart")
     month = today_str()[:7]
     end = month_bounds(month)[1].isoformat()
     flag = "CASE WHEN substr(date,1,7)=? THEN 2 ELSE 1 END"
@@ -854,6 +861,28 @@ def restart_finance(con):
     data.update(finance_reset=today_str(), opening_balance=0)
     con.execute("UPDATE settings SET data=? WHERE id=1", (json.dumps(data, ensure_ascii=False),))
     con.commit()
+
+
+def uncounted_payments(con, month):
+    """(how many, JD) of a month's payments that the restart left out of the totals."""
+    r = con.execute("SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM (SELECT date, amount, settled FROM payments "
+                    "UNION ALL SELECT date, amount, settled FROM events WHERE kind='income') "
+                    "WHERE settled=2 AND substr(date,1,7)=?", (month,)).fetchone()
+    return r["n"], round(r["s"], 2)
+
+
+def count_payments(con, month):
+    """Put those payments back into the month and the cash box."""
+    con.commit()
+    _safety_copy("before-count")
+    con.execute("UPDATE payments SET settled=0 WHERE settled=2 AND substr(date,1,7)=?", (month,))
+    con.execute("UPDATE events SET settled=0 WHERE settled=2 AND kind='income' AND substr(date,1,7)=?", (month,))
+    con.commit()
+
+
+def _safety_copy(tag):
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    shutil.copy2(DB_PATH, os.path.join(BACKUP_DIR, f"{tag}-{datetime.now():%Y-%m-%d-%H%M%S}.db"))
 
 
 def settled_after_edit(old, new_date, recurring=0, settings=None):
@@ -1096,6 +1125,11 @@ def finance(con, month=None, settings=None, _values=None):
             "margin": margin}
 
 
+# every dinar that came in: player payments, sponsorships, paid events and other money
+MONEY_IN = ("(SELECT date, amount, settled FROM payments UNION ALL SELECT date, amount, settled FROM events "
+            "WHERE amount>0 AND date<=date('now','localtime'))")
+
+
 def event_income(con, date_like, upto, max_settled=1):
     """Sponsorship / event money with a date matching date_like, up to `upto`."""
     return round(con.execute("SELECT COALESCE(SUM(amount),0) s FROM events WHERE amount>0 AND date LIKE ? AND date<=? "
@@ -1239,6 +1273,18 @@ def ensure_accounts(con):
         taken.add(name)
         con.execute("UPDATE players SET username=? WHERE id=?", (name, p["id"]))
     con.commit()
+
+
+def set_username(con, player_id, text):
+    """Change a login name. Returns None when saved, else 'empty' or 'taken'."""
+    name = norm_login(text)[:30]
+    if not name:
+        return "empty"
+    if con.execute("SELECT 1 FROM players WHERE username=? AND id<>?", (name, player_id)).fetchone():
+        return "taken"
+    con.execute("UPDATE players SET username=? WHERE id=?", (name, player_id))
+    con.commit()
+    return None
 
 
 def set_password(con, player_id, pw_hash):

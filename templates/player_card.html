@@ -10,7 +10,7 @@
   <!-- header -->
   <div class="flex items-start gap-3 flex-wrap">
     <div class="min-w-0 flex-1">
-      <h1 class="h-page flex items-center gap-2 flex-wrap">{{ p.full_name }}
+      <h1 class="h-page flex items-center gap-2 flex-wrap"><bdi>{{ p.full_name }}</bdi>
         {% if p.status=='pending' %}<span class="tag tag-warn">{{ t('pending_badge') }}</span>{% endif %}
         {% if p.status=='frozen' %}<span class="tag tag-acc">{{ t('st_frozen') }}</span>{% endif %}
         {% if p.status=='left' %}<span class="tag tag-mute">{{ t('st_left') }}</span>{% endif %}
@@ -36,7 +36,7 @@
       <div class="mt-6 flex items-center gap-4">
         {{ sessions(info.left, info.sub.sessions_total if info.sub else settings.sessions_per_month, warn=info.needs_renewal, dead=not info.active, size='lg', go=True) }}
         <div class="min-w-0">
-          <div class="name truncate">{{ p.full_name }}</div>
+          <div class="name pname"><bdi>{{ p.full_name }}</bdi></div>
           <div class="sub truncate mt-0.5">{{ p.group_name or t('no_group') }}</div>
           <div class="mt-2 text-[15px] font-semibold">{% if not info.active %}<span class="bad-hi">{{ t('no_active_sub') }}</span>{% elif info.upcoming %}{{ t('p_starts', d=dm(info.sub.start_date)) }}{% else %}{{ t('pt_left_one') if info.left == 1 else t('pt_left') }}{% endif %}</div>
         </div>

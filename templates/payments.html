@@ -1,49 +1,69 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
-{% from "_ui.html" import money %}
+{% from "_ui.html" import money, dmon %}
 {% block title %}{{ t('payments_title') }}{% endblock %}
+{% macro how(m) %}{{ t(m) if m in ['cash','cliq','other'] else m }}{% endmacro %}
 {% block content %}
 <div class="stack">
-  <div class="flex items-end gap-3 flex-wrap">
-    <h1 class="h-page">{{ t('payments_title') }}</h1>
-    <form method="get" class="ms-auto flex gap-2">
-      <select name="month" class="inp inp-sm num !w-auto" onchange="this.form.submit()" aria-label="{{ t('m_month') }}">
-        {% for m in months %}<option value="{{ m }}" {% if m==month %}selected{% endif %}>{{ m }}</option>{% endfor %}
-      </select>
-      <select name="method" class="inp inp-sm !w-auto" onchange="this.form.submit()" aria-label="{{ t('method') }}">
-        <option value="">{{ t('all_methods') }}</option>
-        <option value="cash" {% if method=='cash' %}selected{% endif %}>{{ t('cash') }}</option>
-        <option value="cliq" {% if method=='cliq' %}selected{% endif %}>{{ t('cliq') }}</option>
-        <option value="other" {% if method=='other' %}selected{% endif %}>{{ t('other') }}</option>
-      </select>
-    </form>
-  </div>
+  <h1 class="h-page">{{ t('payments_title') }}</h1>
+  {% include "_money_nav.html" %}
 
   <section class="sheet">
-    <div class="ledger" style="--cols:2">
-      <div>
-        <div class="k num">{{ t('month_total', m=month) }}</div>
-        <div class="v big num">{{ money(total) }}<span class="u">JD</span></div>
-        <div class="s num">{{ t('m_n_payments', n=rows|length) }}</div>
+    <form method="get" class="sheet-bd flex gap-2">
+      <select name="month" class="inp num" onchange="this.form.submit()" aria-label="{{ t('m_month') }}">
+        {% for m in months %}<option value="{{ m }}" {% if m==month %}selected{% endif %}>{{ m }}</option>{% endfor %}
+      </select>
+      <select name="method" class="inp" onchange="this.form.submit()" aria-label="{{ t('method') }}">
+        <option value="">{{ t('all_methods') }}</option>
+        {% for m in ['cash', 'cliq', 'other'] %}<option value="{{ m }}" {% if method==m %}selected{% endif %}>{{ t(m) }}</option>{% endfor %}
+      </select>
+    </form>
+    <div class="ledger-rule px-[18px] py-4 flex items-end gap-3">
+      <div class="flex-1">
+        <div class="label">{{ t('month_total', m=month) }}</div>
+        <div class="big num mt-2">{{ money(total) }} <span class="text-[15px] font-medium text-dim tracking-normal">JD</span></div>
       </div>
-      <div class="flex items-center justify-center">
-        <a href="/payments/export?month={{ month }}&method={{ method }}" class="btn btn-line">{{ icon('download','w-4 h-4') }}Excel</a>
-      </div>
+      <a href="/payments/export?month={{ month }}&method={{ method }}" class="btn btn-line btn-sm">{{ icon('download','w-4 h-4') }}Excel</a>
     </div>
-    <div class="rows ledger-rule">
+    {% if skipped[0] %}
+    <div class="ledger-rule px-[18px] py-4">
+      <p class="font-semibold">{{ t('pc_title', n=skipped[0], s=money(skipped[1])) }}</p>
+      <p class="sub mt-1">{{ t('pc_why') }}</p>
+      <form method="post" action="/payments/count" class="mt-3" onsubmit="this.querySelector('button').disabled = true">
+        <input type="hidden" name="month" value="{{ month }}">
+        <button class="btn btn-acc btn-block">{{ t('pc_btn', s=money(skipped[1])) }}</button></form>
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('pc_list') }}</h2><span class="meta num">{{ rows|length + others|length }}</span></div>
+    <div class="rows">
+      {% for e in others %}
+      <div class="row">
+        <div class="flex-1 min-w-0">
+          <div class="font-semibold pname"><bdi>{{ e.title }}</bdi></div>
+          <div class="sub">{{ dmon(e.date, lang) }} · {{ how(e.notes) if e.kind == 'income' else t('nav_events') }}</div>
+        </div>
+        {% if e.settled == 2 %}<span class="tag tag-warn">{{ t('pc_tag') }}</span>{% endif %}
+        <span class="num font-bold {{ 'text-faint' if e.settled == 2 }}">{{ money(e.amount) }}</span>
+        {% if e.kind == 'income' %}<form method="post" action="/money/{{ e.id }}/delete" onsubmit="return confirm({{ t('rc_confirm_delete')|tojson|forceescape }})"><button class="btn btn-quiet btn-sm btn-icon" aria-label="{{ t('delete') }}">{{ icon('x','w-4 h-4') }}</button></form>{% endif %}
+      </div>
+      {% endfor %}
       {% for r in rows %}
       <div class="row">
         <div class="flex-1 min-w-0">
-          <a href="/players/{{ r.player_id }}" class="font-bold truncate block hover:text-accent">{{ r.full_name }}</a>
-          <div class="sub num">{{ r.date }} · {{ t(r.method) if r.method in ['cash','cliq','other'] else r.method }}{% if r.note %} · {{ r.note }}{% endif %}</div>
+          <a href="/players/{{ r.player_id }}" class="font-semibold pname block"><bdi>{{ r.full_name }}</bdi></a>
+          <div class="sub">{{ dmon(r.date, lang) }} · {{ how(r.method) }} · <a class="num whitespace-nowrap" href="/receipt/{{ r.id }}">{{ r.receipt_no }}</a></div>
+          {% if r.note %}<div class="sub pname"><bdi>{{ r.note }}</bdi></div>{% endif %}
         </div>
-        <a class="sub num hover:text-accent" href="/receipt/{{ r.id }}">{{ r.receipt_no }}</a>
-        <span class="num font-bold w-20 text-end">{{ money(r.amount) }}</span>
+        {% if r.settled == 2 %}<span class="tag tag-warn">{{ t('pc_tag') }}</span>{% endif %}
+        <span class="num font-bold text-end {{ 'text-faint' if r.settled == 2 }}">{{ money(r.amount) }}</span>
       </div>
-      {% else %}
-      <div class="empty">{{ t('no_payments_month') }}</div>
       {% endfor %}
+      {% if not rows and not others %}<div class="empty">{{ t('no_payments_month') }}</div>{% endif %}
     </div>
   </section>
 </div>
+{% include "_receive.html" %}
 {% endblock %}

@@ -75,7 +75,7 @@
     <div class="rows mt-2">
       {% for r in at_risk %}
       <a href="/players/{{ r.id }}" class="row">
-        <span class="flex-1 font-bold truncate">{{ r.name }}</span>
+        <span class="flex-1 font-bold pname"><bdi>{{ r.name }}</bdi></span>
         <div class="bar w-24"><i style="width: {{ r.rate }}%; background:rgb(var(--bad))"></i></div>
         <span class="num text-bad font-bold w-12 text-end">{{ r.rate }}%</span>
       </a>

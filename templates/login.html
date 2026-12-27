@@ -40,7 +40,8 @@
       </div>
     </form>
 
-    <div class="flex justify-center gap-1 mt-5">
+    <button type="button" class="btn btn-line btn-block mt-5" data-install>{{ icon('download','w-4 h-4') }}{{ t('in_title') }}</button>
+    <div class="flex justify-center gap-1 mt-3">
       <button class="tb-btn" onclick="toggleTheme()" type="button" aria-label="Toggle theme"><span class="themeIcon"></span></button>
       <a class="tb-txt" href="/lang/{{ 'ar' if lang == 'en' else 'en' }}">{{ 'عربي' if lang == 'en' else 'EN' }}</a>
     </div>

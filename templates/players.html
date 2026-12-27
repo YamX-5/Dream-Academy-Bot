@@ -13,8 +13,8 @@
       <h1 class="h-page">{{ t('players_title') }}</h1>
       <div class="sub mt-1 num">{{ t('p_showing', n=players|length) }}</div>
     </div>
-    <div class="ms-auto flex gap-2 flex-wrap">
-      <a href="/players/logins" class="btn btn-line btn-sm">{{ t('lg_title') }}</a>
+    <div class="ms-auto flex gap-2 w-full sm:w-auto [&>a]:flex-1 [&>a]:!px-1.5 [&>a]:!gap-1.5 [&>a]:!text-[14px] sm:[&>a]:!px-4">
+      <a href="/players/logins" class="btn btn-line btn-sm">{{ icon('users','w-4 h-4') }}{{ t('lg_short') }}</a>
       <a href="/groups" class="btn btn-line btn-sm">{{ icon('grid','w-4 h-4') }}{{ t('nav_groups') }}</a>
       <a href="/players/new" class="btn btn-ink btn-sm">{{ icon('plus','w-4 h-4') }}{{ t('new_player') }}</a>
     </div>
@@ -61,16 +61,16 @@
       {% set p = item.p %}{% set info = item.info %}
       <div class="row">
         <a href="/players/{{ p.id }}" class="flex items-center gap-3 flex-1 min-w-0">
-          {{ initials(p.full_name) }}
+          <span class="hidden sm:block">{{ initials(p.full_name) }}</span>
           <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="font-bold truncate">{{ p.full_name }}</span>
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+              <span class="font-bold pname"><bdi>{{ p.full_name }}</bdi></span>
               {% if p.status=='pending' %}<span class="tag tag-warn">{{ t('pending_badge') }}</span>{% endif %}
               {% if p.status=='frozen' %}<span class="tag tag-acc">{{ t('st_frozen') }}</span>{% endif %}
               {% if p.status=='left' %}<span class="tag tag-mute">{{ t('st_left') }}</span>{% endif %}
               {% if not p.trial_used and not info.sub %}<span class="tag tag-ok">{{ t('trial_tag') }}</span>{% endif %}
             </div>
-            <div class="sub truncate mt-0.5">
+            <div class="sub mt-0.5">
               {%- set grp = gname.get(p.group_id) or p.group_name %}
               {%- if info.active %}<span class="{{ 'text-warn' if info.needs_renewal }}">{{ t('p_starts', d=dmon(info.sub.start_date, lang)) if info.upcoming else t('pt_ends') ~ ' ' ~ dmon(info.sub.expiry_date, lang) }}</span>
               {%- else %}<span class="{{ 'text-bad' if p.status == 'active' }}">{{ t('no_sub_badge') }}</span>{% endif %}{% if grp %} · {{ grp }}{% endif %}
@@ -78,7 +78,7 @@
           </div>
         </a>
         <div class="end">
-          {% if p.status in ['active', 'frozen'] %}{{ sessions(info.left if info.active else 0, info.sub.sessions_total if info.sub else 12, warn=info.needs_renewal, dead=not info.active) }}{% endif %}
+          {% if p.status in ['active', 'frozen'] %}{{ sessions(info.left if info.active else 0, info.sub.sessions_total if info.sub else 12, warn=info.needs_renewal, dead=(not info.active and p.status == 'active')) }}{% endif %}
           {% if p.guardian_phone %}
           <a href="https://wa.me/{{ wa_num(p.guardian_phone) }}" target="_blank" rel="noopener" class="btn btn-line btn-sm btn-icon" title="{{ t('wa_guardian') }}" aria-label="{{ t('wa_guardian') }}">{{ icon('whatsapp','w-4 h-4') }}</a>
           {% elif p.phone %}

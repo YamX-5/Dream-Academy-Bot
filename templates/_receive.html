@@ -1,0 +1,39 @@
+{# "Money received" sheet. Open with openSheet('receiveSheet'). #}
+<div id="receiveSheet" class="ovl" role="dialog" aria-modal="true" aria-labelledby="receiveTitle">
+  <div class="panel">
+    <div class="panel-hd"><h3 id="receiveTitle">{{ t('rc_title') }}</h3>
+      <button type="button" onclick="closeSheet('receiveSheet')" class="btn btn-line btn-sm btn-icon ms-auto" aria-label="{{ t('close') }}">{{ icon('x','w-4 h-4') }}</button></div>
+    <form method="post" action="/money/receive" id="rcForm" class="panel-bd grid gap-4" onsubmit="this.querySelector('.btn-ink').disabled = true">
+      <div class="seg w-full" role="radiogroup" aria-label="{{ t('rc_from') }}">
+        {% for v in ['player', 'other'] %}<label class="flex-1"><input type="radio" name="source" value="{{ v }}" {% if loop.first %}checked{% endif %} onchange="rcSync()"><span class="w-full justify-center">{{ t('rc_src_' ~ v) }}</span></label>{% endfor %}
+      </div>
+      <label class="field" id="rcWho"><span class="label">{{ t('rc_player') }}</span>
+        <select name="player_id" required class="inp" onchange="rcSync()">
+          <option value="">{{ t('rc_pick') }}</option>
+          {% for p in payers() %}<option value="{{ p.id }}" data-owes="{{ money(p.owes) if p.owes > 0 else '' }}">{{ p.full_name }}</option>{% endfor %}
+        </select></label>
+      <label class="field"><span class="label">{{ t('amount') }}</span>
+        <input name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" required class="inp num !h-14 !text-[24px] font-semibold"></label>
+      <div class="grid grid-cols-2 gap-3">
+        <label class="field"><span class="label">{{ t('date') }}</span><input name="date" type="date" required value="{{ today_iso }}" max="{{ today_iso }}" class="inp num"></label>
+        <label class="field"><span class="label">{{ t('method') }}</span>
+          <select name="method" class="inp">{% for m in ['cash', 'cliq', 'other'] %}<option value="{{ m }}">{{ t(m) }}</option>{% endfor %}</select></label>
+      </div>
+      <label class="field"><span class="label" id="rcNoteLbl">{{ t('note') }}</span><input name="note" maxlength="120" class="inp"></label>
+      <p class="sub" id="rcHint" hidden><span id="rcOwes"></span> {{ t('rc_only_money') }} <a id="rcRenew" class="text-accent font-semibold" href="#">{{ t('renew') }}</a></p>
+      <button class="btn btn-ink btn-block">{{ t('rc_save') }}</button>
+    </form>
+  </div>
+</div>
+<script>
+function rcSync() {
+  const f = document.getElementById('rcForm'), other = f.source.value === 'other', o = f.player_id.selectedOptions[0];
+  document.getElementById('rcWho').hidden = other; f.player_id.disabled = other;
+  document.getElementById('rcNoteLbl').textContent = other ? {{ t('rc_what')|tojson }} : {{ t('note')|tojson }};
+  f.note.required = other;
+  document.getElementById('rcHint').hidden = other || !o.value;
+  document.getElementById('rcOwes').textContent = o.dataset.owes ? {{ t('rc_owes')|tojson }}.replace('{n}', o.dataset.owes) : {{ t('rc_owes_none')|tojson }};
+  document.getElementById('rcRenew').href = '/players/' + o.value + '#renew';
+}
+rcSync();
+</script>

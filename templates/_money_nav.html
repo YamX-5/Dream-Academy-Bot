@@ -1,0 +1,9 @@
+{# Finance and Payments share one header: switch between them, and add money or a cost from either. #}
+<nav class="seg w-full" aria-label="{{ t('nav_finance') }}">
+  <a href="/finance?month={{ month }}" class="flex-1 {{ 'on' if request.path == '/finance' }}">{{ t('mn_overview') }}</a>
+  <a href="/payments?month={{ month }}" class="flex-1 {{ 'on' if request.path == '/payments' }}">{{ t('nav_payments') }}</a>
+</nav>
+<div class="grid grid-cols-2 gap-2.5">
+  <button type="button" class="btn btn-acc !px-3" onclick="openSheet('receiveSheet')">{{ icon('plus','w-4 h-4') }}{{ t('rc_title') }}</button>
+  <a href="/finance#addCost" class="btn btn-line !px-3">{{ icon('minus','w-4 h-4') }}{{ t('mn_cost') }}</a>
+</div>

@@ -32,7 +32,7 @@ Built around how this academy actually bills: a package is 12 sessions for 20 JD
 
 ## Capabilities and Constraints
 
-- Flask + Jinja templates + Tailwind via CDN, SQLite, no build step. Schema changes must migrate live data in place (`database._migrate`).
+- Flask + Jinja templates + prebuilt Tailwind (`static/tw.css`), SQLite. The server needs no build step; after using a NEW utility class in a template, rebuild on the laptop with the command at the top of `tailwind.config.js` and commit `tw.css`. Schema changes must migrate live data in place (`database._migrate`).
 - Bilingual UI: English default, Arabic with Jordanian dialect, full RTL.
 - Roles: admin (full), coach (attendance only), player (own portal only).
 - Currency is JD (Jordanian dinar).

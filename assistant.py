@@ -107,16 +107,16 @@ def ask(con, raw, lang="en"):
     if _has(t, "revenue", "income", "money", "earn", "دخل", "ايراد", "مقبوضات", "فلوس", "قبض") \
             and not _has(t, "debt", "unpaid", "دين", "دفع"):
         if _has(t, "today", "اليوم"):
-            v = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date=?",
+            v = con.execute(f"SELECT COALESCE(SUM(amount),0) s FROM {db.MONEY_IN} WHERE settled<2 AND date=?",
                             (date.today().isoformat(),)).fetchone()["s"]
             return _reply((f"مقبوضات اليوم: {v:g} دينار." if ar else f"Revenue today: {v:g} JD."))
-        v = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?",
+        v = con.execute(f"SELECT COALESCE(SUM(amount),0) s FROM {db.MONEY_IN} WHERE settled<2 AND date LIKE ?",
                         (month + "%",)).fetchone()["s"]
         return _reply((f"إيراد هذا الشهر: {v:g} دينار." if ar else f"Revenue this month: {v:g} JD."))
 
     # best month
     if _has(t, "best month", "top month", "افضل شهر", "احسن شهر", "اعلى شهر"):
-        r = con.execute("SELECT substr(date,1,7) m, SUM(amount) s FROM payments WHERE settled<2 "
+        r = con.execute(f"SELECT substr(date,1,7) m, SUM(amount) s FROM {db.MONEY_IN} WHERE settled<2 "
                         "GROUP BY m ORDER BY s DESC LIMIT 1").fetchone()
         if not r:
             return _reply("ما في بيانات إيراد بعد." if ar else "No revenue data yet.")
@@ -205,7 +205,7 @@ def ask(con, raw, lang="en"):
         d = date.today().isoformat()
         present = con.execute("SELECT COUNT(*) c FROM attendance WHERE session_date=? AND status='present'",
                               (d,)).fetchone()["c"]
-        rev = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?",
+        rev = con.execute(f"SELECT COALESCE(SUM(amount),0) s FROM {db.MONEY_IN} WHERE settled<2 AND date LIKE ?",
                           (month + "%",)).fetchone()["s"]
         owed = db.money_owed(con, st)["total"]
         bal = db.cash_balance(con, st)

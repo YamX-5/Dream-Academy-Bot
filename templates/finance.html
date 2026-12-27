@@ -73,6 +73,7 @@
     </form>
   </div>
 
+  {% include "_money_nav.html" %}
   {% if not finance_reset %}{{ restart_row() }}{% endif %}
 
   <!-- the books for the month -->
@@ -148,7 +149,7 @@
       <div class="rows">
         {% for d in projection.due %}
         <a href="{{ ('/players/' ~ d.id) if d.id else '/events' }}" class="row" style="min-height:44px">
-          <span class="flex-1 truncate font-semibold">{{ d.name }}</span>
+          <span class="flex-1 pname font-semibold"><bdi>{{ d.name }}</bdi></span>
           {% if d.id %}{{ sessions(d.total - d.used, d.total, warn=True, size='sm') }}{% endif %}<span class="sub">{{ dmon(d.date, lang) }}</span>
           <span class="num w-14 text-end">{{ money(d.amount) }}</span></a>
         {% endfor %}
@@ -163,7 +164,7 @@
         {% for r in owed.rows %}
         <div class="row">
           <a href="/players/{{ r.id }}" class="flex-1 min-w-0">
-            <div class="font-bold truncate">{{ r.name }}</div>
+            <div class="font-bold pname"><bdi>{{ r.name }}</bdi></div>
             <div class="sub num">
               {% if r.balance %}{{ t('d_balance_left', n=money(r.balance)) }}{% endif %}{% if r.balance and r.unpaid %} · {% endif %}
               {% if r.unpaid %}<span class="text-bad">{{ t('d_unpaid_session' if r.unpaid == 1 else 'd_unpaid_sessions', n=r.unpaid) }}</span>{% endif %}</div>
@@ -191,7 +192,7 @@
         <div class="row">
           {{ initials(c.name) }}
           <div class="flex-1 min-w-0">
-            <div class="font-bold truncate flex items-center gap-2">{{ c.name }}
+            <div class="font-bold pname flex flex-wrap items-center gap-x-2 gap-y-1"><bdi>{{ c.name }}</bdi>
               {% if not c.active %}<span class="tag tag-mute">{{ t('st_left') }}</span>
               {% elif s.state == 'paid' %}<span class="tag tag-ok">{{ t('m_paid') }}</span>
               {% elif s.state == 'partial' %}<span class="tag tag-warn">{{ t('m_partial') }}</span>
@@ -290,7 +291,7 @@
     </div>
     {% endif %}
 
-    <form method="post" action="/expenses/save" class="sheet-bd ledger-rule grid grid-cols-2 gap-3">
+    <form method="post" action="/expenses/save" id="addCost" class="scroll-mt-20 sheet-bd ledger-rule grid grid-cols-2 gap-3">
       <label class="field"><span class="label">{{ t('expense_category') }}</span>
         <select name="category" class="inp">
           {% for c in categories %}<option value="{{ c }}">{{ t('exp_cat_' ~ c) }}</option>{% endfor %}
@@ -319,7 +320,7 @@
       <details>
         <summary class="row">
           <div class="flex-1 min-w-0">
-            <div class="font-semibold truncate flex items-center gap-2">{{ e.note or t('exp_cat_' ~ (e.category or 'other')) }}
+            <div class="font-semibold pname flex flex-wrap items-center gap-x-2 gap-y-1">{{ e.note or t('exp_cat_' ~ (e.category or 'other')) }}
               {% if e.kind == 1 %}<span class="tag tag-acc">{{ t('monthly_tag') }}</span>{% elif e.kind == 2 %}<span class="tag tag-acc">{{ t('m_per_session') }}</span>{% endif %}
               {% if e.end_date %}<span class="tag tag-mute">{{ t('m_stopped') }}</span>{% endif %}
               {% if e.settled and finance_reset and finance_reset[:7] == month %}<span class="tag tag-mute">{{ t('fr_before') }}</span>{% endif %}</div>
@@ -366,11 +367,11 @@
   </section>
 
   <div class="flex gap-2 flex-wrap">
-    <a href="/payments?month={{ month }}" class="btn btn-line btn-sm">{{ icon('file','w-4 h-4') }}{{ t('nav_payments') }}</a>
     <a href="/analytics" class="btn btn-line btn-sm">{{ icon('analytics','w-4 h-4') }}{{ t('nav_analytics') }}</a>
   </div>
   {% if finance_reset %}{{ restart_row() }}{% endif %}
 </div>
+{% include "_receive.html" %}
 
 {% if is_current and can_restart %}
 <div id="restartSheet" class="ovl" role="dialog" aria-modal="true" aria-labelledby="restartTitle">

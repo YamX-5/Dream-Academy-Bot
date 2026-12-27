@@ -2,36 +2,24 @@
 <html lang="{{ lang }}" dir="{{ dir }}">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#EEF0F3" id="themeColor">
 <title>{% block title %}Dream Academy{% endblock %} · Dream Academy</title>
 <link rel="icon" href="data:image/svg+xml,{{ logo_svg_uri }}">
-<link rel="manifest" href="/static/manifest.json">
+<link rel="manifest" href="/static/manifest.json?v={{ ASSET_V }}">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Dream Academy">
-<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@800&text=DREAM%20ACADEMY&display=swap" rel="stylesheet">
 <script>
   // theme before paint: saved choice, else the device setting
   (function(){ var t; try{ t=localStorage.getItem('theme'); }catch(e){}
     if(t!=='light' && t!=='dark'){ t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'; }
     document.documentElement.setAttribute('data-theme', t); })();
 </script>
-<script src="https://cdn.tailwindcss.com"></script>
-<script>
-const RGB = (v) => `rgb(var(--${v}) / <alpha-value>)`;
-tailwind.config = { theme: { extend: {
-  colors: {
-    bg:RGB('paper'), card:RGB('sheet'), card2:RGB('sheet-2'), card3:RGB('sheet-3'),
-    edge:RGB('rule'), edge2:RGB('rule-soft'),
-    accent:RGB('acc-text'), accent2:RGB('acc-text'), ink:RGB('ink'), ink2:RGB('ink-2'), dim:RGB('muted'), faint:RGB('faint'),
-    ok:RGB('ok'), warn:RGB('warn'), bad:RGB('bad'), violet:RGB('acc-text'), wa:RGB('wa')
-  },
-  fontFamily: { sans: ['var(--font)'] },
-  borderRadius: { none:'0', DEFAULT:'12px', sm:'8px', md:'10px', lg:'14px', xl:'18px', '2xl':'22px', '3xl':'28px', full:'999px' }
-}}}
-</script>
-<link rel="stylesheet" href="/static/app.css?v={{ BUILD|urlencode }}">
+<link rel="stylesheet" href="/static/app.css?v={{ ASSET_V }}">
 {% block head %}{% endblock %}
+<link rel="stylesheet" href="/static/tw.css?v={{ ASSET_V }}">
 </head>
 <body>
 {% from "_icons.html" import icon %}
@@ -96,8 +84,10 @@ tailwind.config = { theme: { extend: {
       <div class="sheet absolute end-0 mt-2 w-56 rows z-50">
         <a class="row" href="/groups">{{ icon('grid','w-4 h-4') }}{{ t('nav_groups') }}</a>
         <a class="row" href="/settings">{{ icon('settings','w-4 h-4') }}{{ t('settings') }}</a>
+        <a class="row" href="/players/logins">{{ icon('users','w-4 h-4') }}{{ t('lg_title') }}</a>
         <a class="row" href="/payments">{{ icon('file','w-4 h-4') }}{{ t('nav_payments') }}</a>
         <a class="row" href="/qr">{{ icon('qr','w-4 h-4') }}{{ t('qr_link') }}</a>
+        <button type="button" class="row w-full text-start" data-install>{{ icon('download','w-4 h-4') }}{{ t('in_title') }}</button>
         <a class="row" href="/logout">{{ icon('logout','w-4 h-4') }}{{ t('logout') }}</a>
       </div>
     </details>
@@ -188,6 +178,7 @@ tailwind.config = { theme: { extend: {
   // close any open <details> menu when clicking outside it
   document.addEventListener('click', e => { document.querySelectorAll('details.relative[open]').forEach(d => { if(!d.contains(e.target)) d.removeAttribute('open'); }); });
 </script>
+{% include "_install.html" %}
 {% if staff %}
 <script>
 const Bot = {
@@ -216,7 +207,7 @@ const Bot = {
         const wa=m.wa?`<a href="${m.wa}" target="_blank" rel="noopener" class="btn btn-wa btn-xs btn-icon" aria-label="WhatsApp">{{ icon('whatsapp','w-3.5 h-3.5') }}</a>`:'';
         return `<div class="row" style="min-height:48px;padding:8px 12px">
           <span class="mono" style="width:34px;height:34px;font-size:12px">${_esc(_initials(m.name))}</span>
-          <a href="/players/${m.id}" class="flex-1 min-w-0"><div class="font-bold text-sm truncate">${_esc(m.name)}</div>
+          <a href="/players/${m.id}" class="flex-1 min-w-0"><div class="font-bold text-sm pname"><bdi>${_esc(m.name)}</bdi></div>
             ${m.sub?`<div class="sub num truncate">${_esc(m.sub)}</div>`:''}</a>${wa}</div>`;
       }).join('');
       b.insertAdjacentHTML('beforeend',`<div class="botrows">${rows}</div>`);

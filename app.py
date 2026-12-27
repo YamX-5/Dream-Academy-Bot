@@ -30,7 +30,7 @@ EXPORTS_DIR = os.path.join(BASE_DIR, "exports")
 # On Linux hosts (e.g. PythonAnywhere) pin the clock to Jordan time so
 # "today" and training-day defaults match the academy, not UTC.
 if os.name != "nt":
-    os.environ.setdefault("TZ", "Asia/Amman")
+    os.environ["TZ"] = "<+03>-3"   # Jordan is UTC+3 all year; needs no tz database and beats a preset TZ
     import time as _time
     if hasattr(_time, "tzset"):
         _time.tzset()
@@ -56,7 +56,9 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.json.ensure_ascii = False
 
 # bump this string whenever the UI changes so you can confirm a fresh load
-BUILD = "v15 · 2026-12-27"
+BUILD = "v15.1 · 2026-12-28"
+# changes whenever a stylesheet or font does, so phones can keep them for good
+ASSET_V = int(max(e.stat().st_mtime for e in os.scandir(os.path.join(BASE_DIR, "static"))))
 
 
 @app.after_request
@@ -68,6 +70,8 @@ def _no_cache(resp):
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         resp.headers["Pragma"] = "no-cache"
         resp.headers["Expires"] = "0"
+    elif request.path.startswith("/static/") and request.args.get("v"):
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return resp
 
 
@@ -222,7 +226,7 @@ def inject_globals():
         "dir": "rtl" if lang == "ar" else "ltr",
         "t": lambda key, **kw: translate(lang, key, **kw),
         "wa_num": jordan_wa_number,
-        "BUILD": BUILD,
+        "BUILD": BUILD, "ASSET_V": ASSET_V, "payers": payers, "today_iso": date.today().isoformat(),
         "logo_svg_uri": LOGO_SVG_URI,
     }
 
@@ -236,6 +240,17 @@ LOGO_SVG_URI = urllib.parse.quote(
 
 
 # ---------------- helpers ----------------
+
+def payers():
+    """Players for the "Money received" form, with what each still owes."""
+    con = db.get_db()
+    rows = con.execute(
+        "SELECT id, full_name, COALESCE((SELECT SUM(price) FROM subscriptions WHERE player_id=p.id),0) "
+        "- COALESCE((SELECT SUM(amount) FROM payments WHERE player_id=p.id),0) AS owes "
+        "FROM players p WHERE status IN ('active','frozen') ORDER BY full_name").fetchall()
+    con.close()
+    return rows
+
 
 def _iso(v):
     """A clean YYYY-MM-DD string or None (guards date fields from the browser)."""
@@ -356,9 +371,6 @@ def dashboard():
         "active_players": con.execute("SELECT COUNT(*) c FROM players WHERE status='active'").fetchone()["c"],
         "present_today": con.execute(
             "SELECT COUNT(*) c FROM attendance WHERE session_date=? AND status='present'", (today,)).fetchone()["c"],
-        "revenue_month": con.execute(
-            "SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?", (month + "%",)).fetchone()["s"],
-        "unpaid_count": db.unpaid_sessions(con),
         "attendance_rate": db.month_attendance_rate(con, month),
     }
 
@@ -376,18 +388,12 @@ def dashboard():
                 "player": dict(p), "left": left,
                 "days_left": info["days_left"] if info["active"] else 0,
                 "active": info["active"],
-                "used": info.get("used", 0) if info["active"] else 0,
+                "ended": info["sub"]["expiry_date"] if info["sub"] and not info["active"] else None,
                 "total": (info["sub"] or {}).get("sessions_total") or st["sessions_per_month"],
                 "wa": wa_link(p["guardian_phone"] or p["phone"], msg),
             })
     # ranked like a departures board: lapsed first, then fewest days left
     alerts.sort(key=lambda a: (a["active"], a["days_left"], a["left"]))
-
-    # unpaid sessions list
-    unpaid = con.execute(
-        "SELECT a.session_date, p.id AS pid, p.full_name, p.guardian_phone, g.name_ar AS group_name "
-        "FROM attendance a JOIN players p ON p.id=a.player_id LEFT JOIN groups g ON g.id=a.group_id "
-        "WHERE a.unpaid=1 AND p.status!='left' ORDER BY a.session_date DESC").fetchall()
 
     # players a coach added, waiting for admin approval
     pending = con.execute(
@@ -396,23 +402,9 @@ def dashboard():
         + " AS group_name FROM players p "
         "LEFT JOIN groups g ON g.id=p.group_id WHERE p.status='pending' ORDER BY p.id DESC").fetchall()
 
-    # charts data
-    att_sessions = con.execute(
-        "SELECT session_date, SUM(status='present') present FROM attendance "
-        "GROUP BY session_date ORDER BY session_date DESC LIMIT 12").fetchall()
-    att_chart = [{"d": r["session_date"][5:], "v": r["present"]} for r in reversed(att_sessions)]
-    rev_rows = con.execute(
-        "SELECT substr(date,1,7) m, SUM(amount) s FROM payments WHERE settled<2 GROUP BY m ORDER BY m DESC LIMIT 6").fetchall()
-    rev_chart = [{"d": r["m"], "v": r["s"]} for r in reversed(rev_rows)]
-    grp_rows = con.execute(
-        "SELECT g.name_ar n, COUNT(p.id) c FROM groups g LEFT JOIN players p "
-        "ON p.group_id=g.id AND p.status='active' GROUP BY g.id").fetchall()
-    grp_chart = [{"d": r["n"], "v": r["c"]} for r in grp_rows]
-
     # birthdays this month
     mm = date.today().strftime("%m")
     bdays = [dict(p) for p in players if p["birth_date"] and p["birth_date"][5:7] == mm]
-    fin = db.finance(con, month, st)
     owed = with_owed_wa(db.money_owed(con, st))
     balance = db.cash_balance(con, st)
     projection = db.month_projection(con, st)
@@ -421,9 +413,8 @@ def dashboard():
     salaries_owed = db.salaries_unpaid(con)
     today_training = db.is_training_day(today, st)
     con.close()
-    return render_template("dashboard.html", kpis=kpis, alerts=alerts, unpaid=unpaid,
-                           pending=pending, att_chart=att_chart, rev_chart=rev_chart,
-                           grp_chart=grp_chart, bdays=bdays, fin=fin, public_url=PUBLIC_URL["url"],
+    return render_template("dashboard.html", kpis=kpis, alerts=alerts,
+                           pending=pending, bdays=bdays,
                            owed=owed, balance=balance, projection=projection,
                            frozen_count=frozen_count, today_training=today_training,
                            today_costs=today_costs, salaries_owed=salaries_owed,
@@ -615,7 +606,16 @@ def player_logins():
                        "WHERE status IN ('active','frozen') ORDER BY full_name").fetchall()
     con.close()
     return render_template("logins.html", rows=[{**dict(p), "wa": login_wa(p)} for p in rows],
-                           url=coach_access_url() + url_for("portal"))
+                           url=coach_access_url() + url_for("portal"), error=request.args.get("error"))
+
+
+@app.route("/players/<int:pid>/username", methods=["POST"])
+@require_role("admin")
+def player_username(pid):
+    con = db.get_db()
+    error = db.set_username(con, pid, request.form.get("username"))
+    con.close()
+    return redirect(url_for("player_logins", error=error))
 
 
 @app.route("/players/<int:pid>/reset-login", methods=["POST"])
@@ -624,7 +624,7 @@ def player_reset_login(pid):
     con = db.get_db()
     db.set_password(con, pid, None)
     con.close()
-    return redirect(url_for("player_card", pid=pid) + "#login")
+    return redirect(url_for("player_logins") if request.form.get("back") else url_for("player_card", pid=pid) + "#login")
 
 
 # ---------------- player portal ----------------
@@ -1075,13 +1075,77 @@ def payments_page():
         args.append(method)
     sql += " ORDER BY pm.date DESC, pm.id DESC"
     rows = con.execute(sql, args).fetchall()
-    total = sum(r["amount"] for r in rows if r["settled"] < 2)
+    # sponsorships, paid events and other money, so this total matches Finance > Received
+    others = other_money(con, month, method)
+    total = sum(r["amount"] for r in [*rows, *others] if r["settled"] < 2)
+    skipped = db.uncounted_payments(con, month)
     months = month_options(con)
     if month not in months:
         months.insert(0, month)
     con.close()
-    return render_template("payments.html", rows=rows, total=total, month=month,
+    return render_template("payments.html", rows=rows, others=others, skipped=skipped, total=total, month=month,
                            months=months, method=method)
+
+
+def other_money(con, month, method=""):
+    """Money in that is not a player payment. Only 'income' rows know their method (kept in notes)."""
+    return con.execute(
+        "SELECT * FROM events WHERE amount>0 AND (settled<2 OR kind='income') AND substr(date,1,7)=? AND date<=? "
+        "AND (?='' OR (kind='income' AND notes=?)) ORDER BY date DESC, id DESC",
+        (month, date.today().isoformat(), method, method)).fetchall()
+
+
+@app.route("/payments/count", methods=["POST"])
+@require_role("admin")
+def payments_count():
+    """Count a month's payments that "Start from zero" left out."""
+    month = request.form.get("month") or ""
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        return redirect(url_for("payments_page"))
+    con = db.get_db()
+    db.count_payments(con, month)
+    con.close()
+    return redirect(url_for("payments_page", month=month))
+
+
+@app.route("/money/receive", methods=["POST"])
+@require_role("admin")
+def money_receive():
+    """Money in: from a player (gets a receipt) or from anywhere else."""
+    f = request.form
+    today = date.today().isoformat()
+    on = min(_iso(f.get("date")) or today, today)      # money already received is never in the future
+    try:
+        amount = round(float(f.get("amount") or 0), 2)
+    except ValueError:
+        amount = 0
+    if not 0 < amount < 1_000_000:      # also refuses nan and inf
+        return redirect(url_for("payments_page"))
+    method = f.get("method") if f.get("method") in ("cash", "cliq", "other") else "cash"
+    note = (f.get("note") or "").strip()[:120]
+    con = db.get_db()
+    if f.get("source") == "other":
+        # ponytail: kept as an 'income' event, because every total already counts event money
+        con.execute("INSERT INTO events (title, kind, date, amount, notes) VALUES (?,'income',?,?,?)",
+                    (note or "دخل آخر · Other money", on, amount, method))
+        con.commit()
+    else:
+        p = con.execute("SELECT id FROM players WHERE id=? AND status IN ('active','frozen')", (f.get("player_id"),)).fetchone()
+        if p:
+            db.add_payment(con, p["id"], amount, on, method, note)
+    con.close()
+    return redirect(url_for("payments_page", month=on[:7]))
+
+
+@app.route("/money/<int:eid>/delete", methods=["POST"])
+@require_role("admin")
+def money_delete(eid):
+    con = db.get_db()
+    row = con.execute("SELECT date FROM events WHERE id=? AND kind='income'", (eid,)).fetchone()
+    con.execute("DELETE FROM events WHERE id=? AND kind='income'", (eid,))
+    con.commit()
+    con.close()
+    return redirect(url_for("payments_page", month=row["date"][:7] if row else None))
 
 
 @app.route("/payments/export")
@@ -1102,7 +1166,9 @@ def payments_export():
     wb.remove(wb.active)
     excel_io._sheet(wb, f"Payments {month}",
                     ["رقم الإيصال", "اللاعب", "المبلغ", "التاريخ", "الطريقة", "ملاحظة"],
-                    [tuple(r) for r in rows])
+                    [tuple(r) for r in rows] +
+                    [("", e["title"], e["amount"], e["date"], e["notes"] if e["kind"] == "income" else "", "")
+                     for e in other_money(con, month, method)])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -1317,8 +1383,8 @@ def analytics_page():
     active = con.execute("SELECT COUNT(*) c FROM players WHERE status='active'").fetchone()["c"]
     rate = db.month_attendance_rate(con, month)
     prev_rate = db.month_attendance_rate(con, prev_month)
-    rev = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?", (month + "%",)).fetchone()["s"]
-    prev_rev = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?", (prev_month + "%",)).fetchone()["s"]
+    rev = con.execute(f"SELECT COALESCE(SUM(amount),0) s FROM {db.MONEY_IN} WHERE settled<2 AND date LIKE ?", (month + "%",)).fetchone()["s"]
+    prev_rev = con.execute(f"SELECT COALESCE(SUM(amount),0) s FROM {db.MONEY_IN} WHERE settled<2 AND date LIKE ?", (prev_month + "%",)).fetchone()["s"]
 
     # charts
     att_rows = con.execute(
@@ -1327,7 +1393,7 @@ def analytics_page():
     att_chart = [{"d": r["session_date"][5:], "v": (round(r["p"]*100/(r["p"]+r["a"])) if (r["p"]+r["a"]) else 0)}
                  for r in reversed(att_rows)]
     rev_rows = con.execute(
-        "SELECT substr(date,1,7) m, SUM(amount) s FROM payments WHERE settled<2 GROUP BY m ORDER BY m DESC LIMIT 6").fetchall()
+        f"SELECT substr(date,1,7) m, SUM(amount) s FROM {db.MONEY_IN} WHERE settled<2 GROUP BY m ORDER BY m DESC LIMIT 6").fetchall()
     rev_chart = [{"d": r["m"][2:], "v": r["s"]} for r in reversed(rev_rows)]
     grp_rows = con.execute(
         "SELECT COALESCE(g.name_ar, g.name_en) n, g.id gid FROM groups g").fetchall()
@@ -1718,8 +1784,8 @@ def events_page():
     """Every coach sees the schedule; only the admin adds or edits."""
     con = db.get_db()
     today = date.today().isoformat()
-    upcoming = con.execute("SELECT * FROM events WHERE date>=? ORDER BY date, start_time", (today,)).fetchall()
-    past = con.execute("SELECT * FROM events WHERE date<? ORDER BY date DESC, start_time DESC LIMIT 20",
+    upcoming = con.execute("SELECT * FROM events WHERE date>=? AND kind IS NOT 'income' ORDER BY date, start_time", (today,)).fetchall()
+    past = con.execute("SELECT * FROM events WHERE date<? AND kind IS NOT 'income' ORDER BY date DESC, start_time DESC LIMIT 20",
                        (today,)).fetchall()
     con.close()
     return render_template("events.html", upcoming=upcoming, past=past, kinds=EVENT_KINDS, today=today)

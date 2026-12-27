@@ -93,4 +93,15 @@ for lang in ("en", "ar"):
     for path in ("/players/logins", "/players/1", "/players", "/dashboard", "/settings", "/qr", "/finance", "/groups", "/events", "/attendance", "/analytics", "/payments", "/players/new", "/receipt/1"):
         assert admin.get(path, **WEB).status_code == 200, path
 assert client().get("/portal", **WEB).location.endswith("/login")
+# the admin can rename a login; two players never share one
+adm = client(); adm.environ_base["REMOTE_ADDR"] = "127.0.0.1"
+assert "error=taken" in adm.post("/players/1/username", data={"username": " OMAR2 "}).location
+assert "error=empty" in adm.post("/players/1/username", data={"username": " . "}).location
+adm.post("/players/1/username", data={"username": "عمر"})
+con.close(); con = db.get_db()
+assert con.execute("SELECT username FROM players WHERE id=1").fetchone()[0] == "عمر"
+for path in ("/players/2/username", "/money/receive", "/payments/count", "/money/1/delete"):
+    r = client().post(path, data={"username": "hack", "amount": "5", "source": "other", "month": "2026-12"}, **WEB)
+    assert r.status_code in (302, 401, 403) and "/login" in (r.location or "/login"), (path, r.status_code)
+assert con.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 print("PORTAL_OK")

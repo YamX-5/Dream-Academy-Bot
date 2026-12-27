@@ -95,6 +95,7 @@
 
   <section class="sheet"><div class="rows">
     {% if academy_wa %}<a class="row" href="https://wa.me/{{ academy_wa }}" target="_blank" rel="noopener">{{ icon('whatsapp','w-5 h-5') }}{{ t('pt_contact') }}</a>{% endif %}
+    <button type="button" class="row w-full text-start" data-install>{{ icon('download','w-5 h-5') }}{{ t('in_title') }}</button>
     <a class="row" href="/portal/password">{{ icon('settings','w-5 h-5') }}{{ t('pt_change') }}</a>
     <a class="row text-bad" href="/logout">{{ icon('logout','w-5 h-5') }}{{ t('pt_logout') }}</a>
   </div></section>

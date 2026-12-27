@@ -7,24 +7,23 @@
 <div class="stack">
 
   <!-- the day -->
-  <div class="flex items-end gap-3 flex-wrap">
-    <div class="min-w-0">
-      <h1 class="h-page" id="todayTitle" data-date="{{ today }}">{{ today }}</h1>
-      <div class="sub mt-1 flex items-center gap-2">
-        {% if today_training %}<span class="dot" style="background:rgb(var(--ok))"></span>{{ t('d_training_day') }}
-        {% else %}<span class="dot" style="background:rgb(var(--faint))"></span>{{ t('d_rest_day') }}{% endif %}
-        <span class="text-faint">·</span><span class="num">{{ kpis.present_today }}</span> {{ t('d_present_today') }}
-      </div>
-    </div>
-    <div class="ms-auto flex gap-2">
-      <a href="/players/new" class="btn btn-line btn-sm">{{ icon('plus','w-4 h-4') }}{{ t('d_add_player') }}</a>
-      <a href="/attendance" class="btn btn-ink btn-sm">{{ icon('attendance','w-4 h-4') }}{{ t('hero_cta') }}</a>
+  <div>
+    <h1 class="h-page" id="todayTitle" data-date="{{ today }}">{{ today }}</h1>
+    <div class="sub mt-1 flex items-center gap-2">
+      <span class="dot" style="background:rgb(var({{ '--ok' if today_training else '--faint' }}))"></span>{{ t('d_training_day') if today_training else t('d_rest_day') }}
+      {% if today_training or kpis.present_today %}<span class="text-faint">·</span><span><span class="num">{{ kpis.present_today }}</span> {{ t('d_present_today') }}</span>{% endif %}
     </div>
   </div>
 
+  <div class="grid grid-cols-3 gap-2.5">
+    <button type="button" class="qa on" onclick="openSheet('receiveSheet')">{{ icon('wallet','w-6 h-6') }}{{ t('rc_title') }}</button>
+    <a href="/attendance" class="qa">{{ icon('attendance','w-6 h-6') }}{{ t('hero_cta') }}</a>
+    <a href="/players/new" class="qa">{{ icon('plus','w-6 h-6') }}{{ t('d_add_player') }}</a>
+  </div>
+
   {% if weak_pins %}
-  <div class="sheet"><div class="row"><span class="text-warn">{{ icon('alert','w-5 h-5') }}</span><span class="flex-1 text-[15px]">{{ t('weak_pins') }}</span>
-    <a href="/settings#access" class="btn btn-line btn-sm">{{ t('weak_pins_go') }}</a></div></div>
+  <div class="sheet"><div class="row stack-sm"><span class="text-warn">{{ icon('alert','w-5 h-5') }}</span><span class="flex-1 text-[15px]">{{ t('weak_pins') }}</span>
+    <div class="end"><a href="/settings#access" class="btn btn-line btn-sm">{{ t('weak_pins_go') }}</a></div></div></div>
   {% endif %}
 
   <!-- statement: where the money stands right now -->
@@ -66,29 +65,55 @@
     </a>
   </section>
 
+  <section class="sheet grid grid-cols-4 text-center">
+    {% for href, n, lbl, hot in [('/players?status=active', kpis.active_players, t('kpi_active'), False), ('/players?status=frozen', frozen_count, t('st_frozen'), False),
+        ('/analytics', (kpis.attendance_rate|string ~ '%') if kpis.attendance_rate is not none else '-', t('an_rate'), False), ('/finance#coaches', money(salaries_owed.total), t('d_salaries_due'), salaries_owed.total)] %}
+    <a href="{{ href }}" class="py-4 px-1 {{ 'border-s border-edge' if not loop.first }}"><span class="block mid num {{ 'text-warn' if hot }}">{{ n }}</span><span class="block mt-1 text-[12px] leading-tight text-dim">{{ lbl }}</span></a>
+    {% endfor %}
+  </section>
+
+  {% if pending %}
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('pending_approval') }}</h2><span class="meta num">{{ pending|length }}</span></div>
+    <div class="rows">
+      {% for p in pending %}
+      <div class="row stack-sm" id="pending-{{ p.id }}">
+        {{ initials(p.full_name) }}
+        <a href="/players/{{ p.id }}/edit" class="flex-1 min-w-0">
+          <div class="font-semibold pname"><bdi>{{ p.full_name }}</bdi></div>
+          <div class="sub truncate">{{ p.group_name or '-' }} · {{ t('added_by', who=(t('role_admin') if p.added_by=='admin' else t('role_coach'))) }}</div>
+        </a>
+        <div class="end">
+          <button onclick="rejectPlayer({{ p.id }})" class="btn btn-line btn-sm btn-icon" title="{{ t('reject') }}" aria-label="{{ t('reject') }}">{{ icon('x','w-4 h-4') }}</button>
+          <button onclick="approvePlayer({{ p.id }})" class="btn btn-ink btn-sm">{{ icon('check','w-4 h-4') }}{{ t('approve') }}</button>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
   <div class="grid gap-4 lg:gap-5 lg:grid-cols-2 items-start">
     <div class="stack">    <!-- renewals, ranked by days left -->
       <section class="sheet">
       <div class="sheet-hd"><h2 class="h-sec">{{ t('renewal_alerts') }}</h2>
-        <span class="meta">{{ t('d_ranked') }}<a href="/players?renewal=1" class="text-accent font-bold">{{ t('see_all') }}</a></span></div>
+        <span class="meta"><span class="num">{{ alerts|length }}</span><a href="/players?renewal=1" class="text-accent font-semibold">{{ t('see_all') }}</a></span></div>
       <div class="rows">
-        {% for a in alerts[:8] %}
+        {% for a in alerts[:5] %}
         <div class="row">
-          {{ sessions(a.left, a.total, warn=True, dead=(not a.active)) }}
+          {{ sessions(a.left, a.total, warn=True, dead=(not a.active), size='sm') }}
           <a href="/players/{{ a.player.id }}" class="flex-1 min-w-0">
-            <div class="flex items-center gap-2">
-              <span class="font-bold truncate">{{ a.player.full_name }}</span>
-            </div>
+            <div class="font-semibold pname"><bdi>{{ a.player.full_name }}</bdi></div>
             <div>
               <span class="sub num {{ 'text-bad' if not a.active else ('text-warn' if a.left <= 2 else '') }}">
-                {% if a.active %}{{ t('d_left_days', n=a.left, d=a.days_left) }}{% else %}{{ t('expired_needs_renewal') }}{% endif %}</span>
+                {% if a.active %}{{ t('d_left_days', n=a.left, d=a.days_left) }}{% elif a.ended %}{{ t('d_ended', d=dmon(a.ended, lang)) }}{% else %}{{ t('d_no_package') }}{% endif %}</span>
             </div>
           </a>
           <div class="end">
             {% if a.player.guardian_phone or a.player.phone %}
             <a href="{{ a.wa }}" target="_blank" rel="noopener" class="btn btn-line btn-sm btn-icon" title="{{ t('whatsapp') }}" aria-label="{{ t('whatsapp') }}">{{ icon('whatsapp','w-4 h-4') }}</a>
             {% endif %}
-            <a href="/players/{{ a.player.id }}#renew" class="btn btn-ink btn-sm">{{ t('renew') }}</a>
+            <a href="/players/{{ a.player.id }}#renew" class="btn btn-ink btn-sm !px-3.5">{{ t('renew') }}</a>
           </div>
         </div>
         {% else %}<div class="empty">{{ t('d_no_renewals') }}</div>{% endfor %}
@@ -120,12 +145,12 @@
     <div class="stack">
     <!-- money owed -->
     <section class="sheet" id="owed">
-      <div class="sheet-hd"><h2 class="h-sec">{{ t('d_owed') }}</h2><span class="meta num">{{ money(owed.total) }} JD</span></div>
+      <div class="sheet-hd"><h2 class="h-sec">{{ t('d_owed') }}</h2><span class="meta"><span class="num">{{ money(owed.total) }} JD</span>{% if owed.rows|length > 5 %}<a href="/finance#owed" class="text-accent font-semibold">{{ t('see_all') }}</a>{% endif %}</span></div>
       <div class="rows">
-        {% for r in owed.rows[:8] %}
+        {% for r in owed.rows[:5] %}
         <div class="row">
           <a href="/players/{{ r.id }}" class="flex-1 min-w-0">
-            <div class="font-bold truncate">{{ r.name }}</div>
+            <div class="font-semibold pname"><bdi>{{ r.name }}</bdi></div>
             <div class="sub num">
               {% if r.balance %}{{ t('d_balance_left', n=money(r.balance)) }}{% endif %}{% if r.balance and r.unpaid %} · {% endif %}
               {% if r.unpaid %}<span class="text-bad">{{ t('d_unpaid_session' if r.unpaid == 1 else 'd_unpaid_sessions', n=r.unpaid) }}</span>{% endif %}
@@ -144,7 +169,7 @@
     <div class="sheet-hd"><h2 class="h-sec">{{ t('birthdays') }}</h2><span class="meta">{{ icon('gift','w-4 h-4') }}</span></div>
     <div class="rows">
       {% for b in bdays %}
-      <a href="/players/{{ b.id }}" class="row" style="min-height:44px"><span class="flex-1 font-semibold">{{ b.full_name }}</span>
+      <a href="/players/{{ b.id }}" class="row" style="min-height:44px"><span class="flex-1 font-semibold pname"><bdi>{{ b.full_name }}</bdi></span>
         <span class="sub num">{{ dmon(b.birth_date, lang) }}</span></a>
       {% endfor %}
     </div>
@@ -153,39 +178,14 @@
     </div>
   </div>
 
-  {% if pending %}
-  <section class="sheet">
-    <div class="sheet-hd"><h2 class="h-sec">{{ t('pending_approval') }}</h2><span class="meta num">{{ pending|length }}</span></div>
-    <div class="rows">
-      {% for p in pending %}
-      <div class="row stack-sm" id="pending-{{ p.id }}">
-        {{ initials(p.full_name) }}
-        <a href="/players/{{ p.id }}/edit" class="flex-1 min-w-0">
-          <div class="font-bold truncate">{{ p.full_name }}</div>
-          <div class="sub truncate">{{ p.group_name or '-' }} · {{ t('added_by', who=(t('role_admin') if p.added_by=='admin' else t('role_coach'))) }}</div>
-        </a>
-        <div class="end">
-          <button onclick="rejectPlayer({{ p.id }})" class="btn btn-line btn-sm btn-icon" title="{{ t('reject') }}" aria-label="{{ t('reject') }}">{{ icon('x','w-4 h-4') }}</button>
-          <button onclick="approvePlayer({{ p.id }})" class="btn btn-ink btn-sm">{{ icon('check','w-4 h-4') }}{{ t('approve') }}</button>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
+  <section class="sheet rows">
+    <button type="button" class="row w-full text-start" data-install><span class="text-accent">{{ icon('download','w-5 h-5') }}</span><span class="flex-1">{{ t('in_title') }}</span><span class="chev" aria-hidden="true"></span></button>
+    {% for href, ic, lbl in [('/players/logins', 'users', t('lg_title')), ('/payments', 'file', t('nav_payments')), ('/settings', 'settings', t('settings')), ('/export/all', 'download', t('export_all'))] %}
+    <a href="{{ href }}" class="row"><span class="text-accent">{{ icon(ic,'w-5 h-5') }}</span><span class="flex-1">{{ lbl }}</span><span class="chev" aria-hidden="true"></span></a>
+    {% endfor %}
   </section>
-  {% endif %}
-
-  <section class="sheet grid grid-cols-4 text-center">
-    <a href="/players?status=active" class="py-3 hover:bg-card2"><div class="mid num !text-[19px]">{{ kpis.active_players }}</div><div class="label mt-1.5 !text-[10px] !tracking-[.03em] leading-tight px-1">{{ t('kpi_active') }}</div></a>
-    <a href="/players?status=frozen" class="py-3 border-s border-edge hover:bg-card2"><div class="mid num !text-[19px]">{{ frozen_count }}</div><div class="label mt-1.5 !text-[10px] !tracking-[.03em] leading-tight px-1">{{ t('st_frozen') }}</div></a>
-    <a href="/analytics" class="py-3 border-s border-edge hover:bg-card2"><div class="mid num !text-[19px]">{{ kpis.attendance_rate if kpis.attendance_rate is not none else '-' }}{% if kpis.attendance_rate is not none %}<span class="text-[12px]">%</span>{% endif %}</div><div class="label mt-1.5 !text-[10px] !tracking-[.03em] leading-tight px-1">{{ t('an_rate') }}</div></a>
-    <a href="/finance#coaches" class="py-3 border-s border-edge hover:bg-card2"><div class="mid num !text-[19px] {{ 'text-warn' if salaries_owed.total else '' }}">{{ money(salaries_owed.total) }}</div><div class="label mt-1.5 !text-[10px] !tracking-[.03em] leading-tight px-1">{{ t('d_salaries_due') }}</div></a>
-  </section>
-
-  <div class="flex gap-2 flex-wrap">
-    <a href="/payments" class="btn btn-line btn-sm">{{ icon('file','w-4 h-4') }}{{ t('nav_payments') }}</a>
-    <a href="/export/all" class="btn btn-line btn-sm">{{ icon('download','w-4 h-4') }}{{ t('export_all') }}</a>
-  </div>
 </div>
+{% include "_receive.html" %}
 {% endblock %}
 
 {% block scripts %}

@@ -1,0 +1,33 @@
+{# Install as an app. Any [data-install] button opens it; all of them disappear once installed. #}
+<div id="installSheet" class="ovl" role="dialog" aria-modal="true" aria-labelledby="installTitle">
+  <div class="panel">
+    <div class="panel-hd"><h3 id="installTitle">{{ t('in_title') }}</h3>
+      <button type="button" onclick="closeSheet('installSheet')" class="btn btn-line btn-sm btn-icon ms-auto" aria-label="{{ t('close') }}">{{ icon('x','w-4 h-4') }}</button></div>
+    <div class="panel-bd">
+      {% for os, n in [('ios', 4), ('android', 3)] %}
+      <section data-os="{{ os }}" class="mb-5">
+        <h4 class="h-sec mb-2">{{ t('in_' ~ os) }}</h4>
+        <ol class="rows rounded-xl bg-card2">
+          {% for i in range(1, n + 1) %}<li class="row"><span class="num font-bold text-accent w-4">{{ i }}</span><span class="flex-1">{{ t('in_' ~ os ~ '_' ~ i) }}</span></li>{% endfor %}
+        </ol>
+      </section>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  let ask = null;
+  const buttons = show => document.querySelectorAll('[data-install]').forEach(b => b.hidden = !show);
+  buttons(!(matchMedia('(display-mode: standalone)').matches || navigator.standalone));
+  addEventListener('beforeinstallprompt', e => { e.preventDefault(); ask = e; });
+  addEventListener('appinstalled', () => buttons(false));
+  document.addEventListener('click', async e => {
+    if (!e.target.closest('[data-install]')) return;
+    if (ask) { const a = ask; ask = null; a.prompt(); return; }
+    const ua = navigator.userAgent, os = /iPhone|iPad|iPod/.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1) ? 'ios' : /Android/.test(ua) ? 'android' : '';
+    document.querySelectorAll('[data-os]').forEach(s => s.hidden = !!os && s.dataset.os !== os);
+    openSheet('installSheet');
+  });
+})();
+</script>

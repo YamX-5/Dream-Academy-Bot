@@ -82,6 +82,44 @@ assert len(db.session_costs_on(con, iso)) == 1
 ev = con.execute("SELECT id FROM events WHERE title='Cup'").fetchone()["id"]
 c.post("/events/save", data={"id": ev, "title": "Cup", "date": (today + timedelta(days=40)).isoformat(), "amount": "50", "kind": "other"})
 assert con.execute("SELECT settled FROM events WHERE id=?", (ev,)).fetchone()[0] == 0
+# "Count them": the month's left-out payments join the month and the box, once
+n, left_out = db.uncounted_payments(con, month); assert n and left_out
+older = con.execute("SELECT COUNT(*) FROM payments WHERE settled=1").fetchone()[0]
+rev, box = fin()["revenue"], db.cash_balance(con)
+c.post("/payments/count", data={"month": ""})
+assert db.uncounted_payments(con, month)[0] == n, "a missing month must change nothing"
+for _ in range(2):
+    c.post("/payments/count", data={"month": month})
+    assert (fin()["revenue"], db.cash_balance(con)) == (rev + left_out, box + left_out)
+assert older and con.execute("SELECT COUNT(*) FROM payments WHERE settled=1").fetchone()[0] == older
+# money received: from a player it is a receipt, from elsewhere it counts but is not an event
+rev, box = fin()["revenue"], db.cash_balance(con)
+c.post("/money/receive", data={"source": "player", "player_id": pid, "amount": "20", "date": iso, "method": "cliq"})
+c.post("/money/receive", data={"source": "other", "note": "Shirts", "amount": "12.5", "date": iso})
+for bad in ("nan", "inf", "-5", "", "x"):
+    c.post("/money/receive", data={"source": "other", "note": "Bad", "amount": bad, "date": iso})
+assert (fin()["revenue"], db.cash_balance(con)) == (rev + 32.5, box + 32.5)
+import assistant, excel_io, io
+from openpyxl import load_workbook
+rows = lambda data: [r for ws in load_workbook(io.BytesIO(data)) for r in ws.iter_rows(values_only=True)]
+want = fin()["revenue"]
+assert any(r[1] == want for r in rows(excel_io.export_all(con)) if "Revenue" in str(r[0]))
+assert f"{want:g} JD" in str(assistant.ask(con, "revenue this month", "en"))
+assert any("Shirts" in r for r in rows(c.get(f"/payments/export?month={month}&method=cash").data))
+assert "Shirts" in c.get("/payments?method=cash").get_data(as_text=True) and "Shirts" not in c.get("/payments?method=cliq").get_data(as_text=True)
+# a later restart hides other money too, and it can be counted again
+con.execute("UPDATE events SET settled=2 WHERE title='Shirts'"); con.commit()
+assert db.uncounted_payments(con, month) == (1, 12.5) and "Shirts" in c.get("/payments").get_data(as_text=True)
+c.post("/payments/count", data={"month": month}); assert fin()["revenue"] == want
+# money already received cannot be dated in the future
+c.post("/money/receive", data={"source": "other", "note": "Later", "amount": "1", "date": (today + timedelta(days=2)).isoformat()})
+late = con.execute("SELECT id, date FROM events WHERE title='Later'").fetchone(); assert late["date"] == iso
+c.post(f"/money/{late['id']}/delete")
+assert "Shirts" in c.get("/payments").get_data(as_text=True) and "Shirts" not in c.get("/events").get_data(as_text=True)
+shirts = con.execute("SELECT id FROM events WHERE title='Shirts'").fetchone()["id"]
+c.post(f"/money/{ev}/delete"); c.post(f"/money/{shirts}/delete")
+assert con.execute("SELECT 1 FROM events WHERE id=?", (ev,)).fetchone(), "only other money is deleted here"
+assert fin()["revenue"] == rev + 20
 # restarting again in a later month would rewrite this month's history, so it is refused
 s2 = db.get_settings(); s2["finance_reset"] = prev; db.save_settings(s2)
 rows = con.execute("SELECT SUM(settled) FROM payments").fetchone()[0]

@@ -1,4 +1,5 @@
 /* Dream Academy design system (v15). Tokens are RGB triplets so Tailwind can add alpha. */
+@font-face { font-family:Montserrat; font-weight:800; font-display:swap; src:url(wordmark.woff2) format('woff2'); }  /* only the letters of DREAM ACADEMY */
 @property --n { syntax: '<integer>'; inherits: true; initial-value: 0; }
 @view-transition { navigation: auto; }
 
@@ -63,6 +64,8 @@ summary { list-style:none; } summary::-webkit-details-marker { display:none; }
 .rows > * + * { border-top:.5px solid rgb(var(--rule)); }
 a.row, button.row, summary.row { transition:background-color .15s ease; }
 a.row:active, button.row:active, summary.row:active { background:rgb(var(--sheet-2)); }
+.pname { overflow-wrap:anywhere; line-height:1.35; }  /* names: whole, never cut. Put the name in <bdi> */
+:where(.grid) > * { min-width:0; }  /* a long name must not widen the page */
 .row .end { margin-inline-start:auto; display:flex; align-items:center; gap:10px; flex:none; }
 @media (max-width:480px) {
   .row.stack-sm { flex-wrap:wrap; } .row.stack-sm .end { margin-inline-start:0; width:100%; justify-content:flex-end; }
@@ -180,6 +183,14 @@ select.inp { appearance:none; -webkit-appearance:none; padding-inline-end:36px; 
 .da-tab.on { background:rgb(var(--ink)); color:rgb(var(--sheet)); }
 .da-tab .n { opacity:.7; }
 
+[hidden] { display:none !important; }
+/* dashboard quick actions */
+.qa { min-height:88px; padding:14px 6px 12px; display:flex; flex-direction:column; align-items:center; justify-content:space-between; gap:8px; border-radius:var(--r-card); text-align:center;
+      font-size:14px; font-weight:600; line-height:1.2; background:rgb(var(--sheet)); box-shadow:var(--shadow); transition:transform .16s var(--ease-out); }
+.qa svg { color:rgb(var(--acc-text)); } .qa:active { transform:scale(.97); }
+.qa.on { background:rgb(var(--acc)); color:#0B1626; } .qa.on svg { color:inherit; }
+.chev { width:8px; height:8px; flex:none; border:solid rgb(var(--faint)); border-width:2px 2px 0 0; transform:rotate(45deg); } [dir="rtl"] .chev { transform:rotate(-135deg); }
+
 /* ---------- logo ---------- */
 .da-mark { display:block; height:auto; }
 .da-mark .d { fill:#6EA3EE; } .da-mark .a { fill:#4A4B50; }
@@ -266,7 +277,7 @@ main.page { padding:14px 16px calc(104px + env(safe-area-inset-bottom)); max-wid
   .ovl .panel, .chat, [dir="rtl"] .chat, .toast { transform:none; transition:opacity .2s ease, visibility 0s linear .2s; }
   .toast { transform:translate(-50%,0); } .chat { opacity:0; } .chat.show { opacity:1; }
   .ses.go .pr, .ses.go b, .fade-in, .stamp { animation:none !important; }
-  .btn:active, .da-tab:active, .tb-btn:active, .navlink:active svg { transform:none; }
+  .btn:active, .qa:active, .da-tab:active, .tb-btn:active, .navlink:active svg { transform:none; }
 }
 @media (prefers-reduced-transparency: reduce) { .topbar, .bottombar, .rail { background:rgb(var(--sheet)); backdrop-filter:none; -webkit-backdrop-filter:none; } }
 @media (prefers-contrast: more) { .sheet, .inp, .btn-line { border:1px solid rgb(var(--ink-2)); } }
