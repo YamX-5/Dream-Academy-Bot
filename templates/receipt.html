@@ -60,7 +60,7 @@
     <tr><td>{{ t('date') }}</td><td class="num">{{ pm.date }}</td></tr>
     <tr><td>{{ t('method') }}</td><td>{{ t(pm.method) if pm.method in ['cash','cliq','other'] else pm.method }}</td></tr>
     {% if sub %}
-    <tr><td>{{ t('subscription') }}</td><td class="num">{{ sub.start_date }} → {{ sub.expiry_date }}</td></tr>
+    <tr><td>{{ t('subscription') }}</td><td class="num">{{ sub.start_date }}{% if not sub.flex %} → {{ sub.expiry_date }}{% else %} · {{ sub.sessions_total }} {{ t('sessions_count') }}{% endif %}</td></tr>
     <tr><td>{{ t('sessions_count') }}</td><td><span class="num">{{ sub.sessions_total }}</span></td></tr>
     {% endif %}
     {% if pm.note %}<tr><td>{{ t('note') }}</td><td>{{ pm.note }}</td></tr>{% endif %}

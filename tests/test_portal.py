@@ -7,6 +7,8 @@ tmp = tempfile.mkdtemp()
 db.DB_PATH, db.BACKUP_DIR = os.path.join(tmp, "t.db"), os.path.join(tmp, "backups")
 db.init_db()
 import app as appmod
+import push
+push.KEY_FILE = os.path.join(os.path.dirname(db.DB_PATH), "vapid.pem")
 
 con = db.get_db()
 add = "INSERT INTO players (full_name, status, notes, guardian_phone) VALUES (?,?,'SECRET-NOTE','0790000000')"
@@ -43,7 +45,7 @@ for leak in ("SECRET-NOTE", "PAY-NOTE", "Zaid", "scrypt", "/api/assistant", "079
     assert leak not in html, leak
 
 # a player reaches nothing but the portal, on every route of the app
-allowed = {"/portal", "/portal/password", "/login", "/logout", "/lang/<code>"}
+allowed = {"/portal", "/portal/password", "/portal/push", "/sw.js", "/login", "/logout", "/lang/<code>"}
 for r in appmod.app.url_map.iter_rules():
     if r.rule in allowed or r.endpoint == "static" or r.rule.startswith("/lang"):
         continue

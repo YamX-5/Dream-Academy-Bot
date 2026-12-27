@@ -12,6 +12,28 @@
     {% if p.name_en or p.name_ar %}<div class="sub mt-1">{{ (p.name_ar if lang == 'ar' else p.name_en) or p.name_ar }}{% if p.time_slot %} · <span class="num">{{ p.time_slot }}</span>{% endif %}</div>{% endif %}
   </div>
 
+  {% if announced %}
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('ss_coming') }}</h2></div>
+    <div class="rows">
+      {% for s in announced %}
+      <div class="row"><span class="pt-ic" style="--tc:var(--acc-text)">{{ icon('calendar','w-[18px] h-[18px]') }}</span>
+        <div class="flex-1 min-w-0"><div class="font-semibold {{ 'text-[19px]' if loop.first else 'text-[15.5px]' }}">{{ day_word(s.date, lang)|capitalize }}{% if s.time %} · <span class="num">{{ clock(s.time) }}</span>{% endif %}</div>
+          {% if s.place %}<div class="sub mt-0.5">{{ s.place }}</div>{% endif %}</div></div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {% if push_key %}
+  <section class="sheet" id="pushCard" hidden>
+    <div class="row"><span class="pt-ic" style="--tc:var(--acc-text)">{{ icon('message','w-[18px] h-[18px]') }}</span>
+      <div class="flex-1 min-w-0"><div class="font-semibold">{{ t('ps_ask') }}</div><div class="sub mt-0.5" id="pushText">{{ t('ps_why') }}</div></div></div>
+    <div class="px-[18px] pb-[18px]"><button type="button" id="pushOn" class="btn btn-ink btn-block">{{ t('ps_on') }}</button>
+      <button type="button" id="pushInstall" class="btn btn-ink btn-block" data-install hidden>{{ t('in_title') }}</button></div>
+  </section>
+  {% endif %}
+
   <!-- the one number they came for -->
   <section class="member !p-0" aria-label="{{ t('pt_left') }}">
     <div class="flex flex-col items-center text-center px-5 pt-8 pb-7">
@@ -27,7 +49,7 @@
     {% if sub %}
     <div class="ledger pt-ledger" style="--cols:{{ 3 if info.next_session else 2 }}">
       <div><div class="label">{{ t('pt_starts_on') if info.upcoming else t('pt_started') }}</div><div class="pt-v">{{ dmon(sub.start_date, lang) }}</div></div>
-      <div><div class="label">{{ t('pt_ends') if info.active else t('pt_ended') }}</div><div class="pt-v">{{ dmon(sub.expiry_date, lang) }}</div></div>
+      <div><div class="label">{{ (t('pt_ends_around') if info.around else t('pt_ends')) if info.active else t('pt_ended') }}</div><div class="pt-v">{{ dmon(sub.expiry_date, lang) }}</div></div>
       {% if info.next_session %}<div><div class="label">{{ t('pt_next') }}</div><div class="pt-v" data-day="{{ info.next_session }}">{{ dmon(info.next_session, lang) }}</div></div>{% endif %}
     </div>
     {% endif %}
@@ -102,6 +124,41 @@
 </div>
 {% endblock %}
 {% block scripts %}<script>
+{% if push_key %}
+// notifications: the phone asks only after a tap, and an iPhone only once the app is on its Home Screen
+(async () => {
+  const card = document.getElementById('pushCard'), on = document.getElementById('pushOn'), text = document.getElementById('pushText');
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    if (ios && !navigator.standalone) { card.hidden = false; on.hidden = true; document.getElementById('pushInstall').hidden = false; text.textContent = {{ t('ps_ios')|tojson }}; }
+    return;
+  }
+  const key = Uint8Array.from(atob({{ push_key|tojson }}.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  async function join(hello) {
+    await navigator.serviceWorker.register('/sw.js');
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && String(new Uint8Array(sub.options.applicationServerKey || [])) !== String(key)) { await sub.unsubscribe(); sub = null; }
+    sub = sub || await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: key});
+    const r = await fetch('/portal/push', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...sub.toJSON(), hello})});
+    if (!r.ok) throw new Error(r.status);
+    return (await r.json()).sent;
+  }
+  const blocked = () => { card.hidden = false; on.hidden = true; text.textContent = {{ t('ps_blocked')|tojson }}; };
+  if (Notification.permission === 'denied') return blocked();
+  if (Notification.permission === 'granted') { try { await join(false); return; } catch (e) {} }
+  card.hidden = false;
+  on.addEventListener('click', async () => {
+    on.disabled = true;
+    try {
+      const answer = await Notification.requestPermission();
+      if (answer === 'denied') return blocked();
+      if (answer === 'granted') { const sent = await join(true); card.hidden = true; toast(sent === 'ok' ? {{ t('ps_done')|tojson }} : {{ t('ps_done_unsure')|tojson }}); }
+    } catch (e) { toast({{ t('ps_failed')|tojson }}); }
+    on.disabled = false;
+  });
+})();
+{% endif %}
 document.querySelectorAll('[data-wd]').forEach(e => e.textContent =
   new Date(e.dataset.wd + 'T12:00:00').toLocaleDateString({{ lang|tojson }} === 'ar' ? 'ar-JO' : 'en-GB', {weekday: 'short'}));
 // a notice is new until this phone has shown it once

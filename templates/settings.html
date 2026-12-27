@@ -67,6 +67,7 @@
     <section class="sheet" id="schedule">
       <div class="sheet-hd"><h2 class="h-sec">{{ t('training_days') }}</h2></div>
       <div class="sheet-bd">
+        {% if st.flex_from %}<p class="sub mb-3">{{ t('ss_days_guess') }}</p>{% endif %}
         <div class="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
           {% for d in all_days %}
           <label class="relative">

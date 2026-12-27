@@ -72,7 +72,7 @@
             </div>
             <div class="sub mt-0.5">
               {%- set grp = gname.get(p.group_id) or p.group_name %}
-              {%- if info.active %}<span class="{{ 'text-warn' if info.needs_renewal }}">{{ t('p_starts', d=dmon(info.sub.start_date, lang)) if info.upcoming else t('pt_ends') ~ ' ' ~ dmon(info.sub.expiry_date, lang) }}</span>
+              {%- if info.active %}<span class="{{ 'text-warn' if info.needs_renewal }}">{{ t('p_starts', d=dmon(info.sub.start_date, lang)) if info.upcoming else (t('pt_ends_around') if info.around else t('pt_ends')) ~ ' ' ~ dmon(info.sub.expiry_date, lang) }}</span>
               {%- else %}<span class="{{ 'text-bad' if p.status == 'active' }}">{{ t('no_sub_badge') }}</span>{% endif %}{% if grp %} · {{ grp }}{% endif %}
             </div>
           </div>

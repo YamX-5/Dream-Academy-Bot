@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_ui.html" import money, dmon %}
+{% block title %}{{ t('nav_sessions') }}{% endblock %}
+{% macro line(s, ahead) %}
+<details>
+  <summary class="row items-start">
+    <div class="flex-1 min-w-0">
+      <div class="font-semibold {{ 'line-through text-dim' if s.cancelled }}">{{ day_word(s.date, lang)|capitalize if ahead else dmon(s.date, lang) }}{% if s.time %} · <span class="num">{{ clock(s.time) }}</span>{% endif %}</div>
+      <div class="sub mt-0.5">{% if s.place %}{{ s.place }} · {% endif %}{{ s.names|join(', ') if s.names else t('ss_everyone') }}</div>
+    </div>
+    <span class="end">
+      {% if s.cancelled %}<span class="tag tag-bad">{{ t('ss_cancelled') }}</span>
+      {% elif s.present %}<span class="tag tag-ok"><span class="num">{{ s.present }}</span> {{ t('ss_came') }}</span>{% endif %}
+      {% if s.rent %}<span class="sub num">{{ money(s.rent) }} JD</span>{% endif %}
+      {% if not s.cancelled %}<span class="text-faint">{{ icon('edit','w-4 h-4') }}</span>{% endif %}
+    </span>
+  </summary>
+  {% if not s.cancelled %}
+  <div class="px-4 pb-4 pt-1 flex flex-wrap gap-2">
+    {% if ahead and can_push %}<button type="button" class="btn btn-ink btn-sm" onclick="tell({{ s.id }}, 'remind', this)">{{ icon('send','w-4 h-4') }}{{ t('ss_remind') }}</button>{% endif %}
+    <button type="button" class="btn btn-line btn-sm" onclick='openSession({{ {"id": s.id, "date": s.date, "time": s.time, "place": s.place, "groups": s.ids, "price": s.unit_price or 0, "hours": s.qty or 1}|tojson }})'>{{ t('ss_change') }}</button>
+    <form method="post" action="/sessions/{{ s.id }}/cancel" onsubmit="return confirm({{ t('ss_cancel_sure')|tojson|forceescape }})"><button class="btn btn-danger btn-sm">{{ t('w_cancel_session') }}</button></form>
+  </div>
+  {% endif %}
+</details>
+{% endmacro %}
+{% block content %}
+<div class="stack">
+  <h1 class="h-page">{{ t('nav_sessions') }}</h1>
+  <button type="button" class="qa on qa-main" onclick="openSession()">{{ icon('plus','w-7 h-7') }}<span class="flex-1"><b>{{ t('ss_new') }}</b><span class="qa-sub">{{ t('ss_new_sub') }}</span></span></button>
+
+  {% if not real %}
+  <section class="sheet"><div class="sheet-bd grid gap-3">
+    <h2 class="h-sec">{{ t('ss_sw_title') }}</h2><p class="sub">{{ t('ss_sw_why') }}</p>
+    <a href="/sessions/switch" class="btn btn-ink btn-block">{{ t('ss_sw_see') }}</a></div></section>
+  {% endif %}
+
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('ss_coming') }}</h2></div>
+    <div class="rows">{% for s in coming %}{{ line(s, True) }}{% else %}<div class="empty">{{ t('ss_none_yet') }}</div>{% endfor %}</div>
+    <div class="sheet-ft"><span class="sub">{{ t('ss_phones', n=phones, m=active) if can_push else t('ss_no_push') }}</span></div>
+  </section>
+
+  {% if past %}
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('ss_past') }}</h2></div>
+    <div class="rows">{% for s in past %}{{ line(s, False) }}{% endfor %}</div>
+  </section>
+  {% endif %}
+</div>
+{% include "_session.html" %}
+{% endblock %}
+{% block scripts %}<script>
+async function tell(id, kind, btn) {
+  if (btn) btn.disabled = true;
+  toast({{ t('ss_sending')|tojson }});
+  try {
+    const r = await fetch(`/api/sessions/${id}/notify`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({kind})});
+    const d = await r.json(); if (!r.ok) throw 0;
+    toast((d.failed ? {{ t('ss_sent_some')|tojson }} : d.sent ? {{ t('ss_sent')|tojson }} : {{ t('ss_sent_none')|tojson }}).replace('{n}', d.sent).replace('{f}', d.failed));
+  } catch (e) { toast({{ t('ss_send_failed')|tojson }}); }
+  if (btn) btn.disabled = false;
+}
+(() => {   // tell the players once, right after saving or cancelling
+  const q = new URLSearchParams(location.search), [kind, id] = (q.get('tell') || '').split(':');
+  history.replaceState(null, '', '/sessions');
+  if (id && {{ can_push|tojson }}) tell(+id, kind);
+  else if (q.get('error')) toast({{ t('ss_error')|tojson }});
+  else if (q.get('switched')) toast({{ t('ss_sw_done')|tojson }});
+  else if (q.get('saved')) toast({{ t('ss_saved')|tojson }});
+})();
+</script>{% endblock %}

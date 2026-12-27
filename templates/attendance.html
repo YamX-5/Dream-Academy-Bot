@@ -180,6 +180,7 @@ const LANG = {{ lang|tojson }};
 const LOCALE = LANG === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';  // Latin digits in both languages
 const TODAY = {{ today|tojson }};
 const SCHEDULE = {{ schedule|tojson }};   // [{from, days:[...]}], oldest first
+const FLEX = {{ flex_from|tojson }}, REAL = new Set({{ real|tojson }});  // counted by added sessions from this day on
 const CLOSED = new Set({{ closed|tojson }});
 const I18N = {
   left: {{ t('left_badge')|tojson }}, leftWord: {{ t('left_word')|tojson }}, noSub: {{ t('no_sub_badge')|tojson }}, saveError: {{ t('save_error')|tojson }},
@@ -205,13 +206,14 @@ function isoShift(iso, delta){ const d=new Date(iso+'T12:00:00'); d.setDate(d.ge
 function daysOn(iso){ let cur = SCHEDULE.length ? SCHEDULE[0].days : [];
   for (const e of SCHEDULE) { if (e.from <= iso) cur = e.days; else break; } return cur; }
 function trainingState(iso){
+  if (FLEX && iso >= FLEX) return REAL.has(iso) ? 'training' : 'off';
   if (CLOSED.has(iso)) return 'closed';
   const wd = new Date(iso+'T12:00:00').toLocaleDateString('en-US',{weekday:'long'});
   return daysOn(iso).includes(wd) ? 'training' : 'off';
 }
 function setDateSub(state, wd){
   const el = document.getElementById('dateSub');
-  el.textContent = state === 'training' ? wd : `${wd} · ${state === 'closed' ? I18N.closedDay : I18N.notTraining}`;
+  el.textContent = state === 'training' ? wd : `${wd} · ${state === 'closed' ? I18N.closedDay : FLEX && curDate >= FLEX ? {{ t('ss_not_added')|tojson }} : I18N.notTraining}`;
   el.className = 'block text-[12px] mt-0.5 ' + (state === 'training' ? 'text-dim' : 'text-warn font-semibold');
 }
 function refreshDateUI(){
@@ -376,7 +378,8 @@ async function cancelDay(){
   if (!r.ok) { toast(I18N.saveError); return; }
   const d = await r.json(); closeSheet('cancelDay');
   toast({{ t('w_cancelled_toast')|tojson }}.replace('{n}', d.removed));
-  CLOSED.add(curDate); goDate(curDate);
+  (d.tell || []).forEach(id => fetch(`/api/sessions/${id}/notify`, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{"kind":"cancelled"}'}));
+  if (FLEX && curDate >= FLEX) REAL.delete(curDate); else CLOSED.add(curDate); goDate(curDate);
 }
 function goDate(iso){ curDate = iso; refreshDateUI(); load(); loadCoaches(); }
 document.getElementById('prevDay').addEventListener('click', () => goDate(isoShift(curDate, -1)));

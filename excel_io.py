@@ -52,6 +52,12 @@ def export_all(con):
         "SELECT s.id, p.full_name, s.start_date, s.sessions_total, s.sessions_used, s.price, s.expiry_date, s.status "
         "FROM subscriptions s JOIN players p ON p.id=s.player_id ORDER BY s.start_date DESC"
     ).fetchall()
+    import database as db       # packages counted by real sessions: today's figures, end date is an estimate
+    live = {}
+    for s in con.execute("SELECT * FROM subscriptions WHERE flex>0").fetchall():
+        g = db.sub_progress(con, s)
+        live[s["id"]] = (g["used"], ("" if len(g["dates"]) >= g["total"] else "~ ") + g["expiry"])
+    subs = [tuple(r)[:4] + (live[r["id"]][0], r["price"], live[r["id"]][1], r["status"]) if r["id"] in live else tuple(r) for r in subs]
     _sheet(wb, "Subscriptions الاشتراكات",
            ["ID", "اللاعب", "تاريخ البداية", "الحصص الكلية", "الحصص المستخدمة", "السعر", "تاريخ الانتهاء", "الحالة"],
            [tuple(r) for r in subs])

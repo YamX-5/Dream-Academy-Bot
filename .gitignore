@@ -21,3 +21,4 @@ config.yml
 
 # login signing key, generated on each machine, never share it
 secret.key
+vapid.pem

@@ -189,6 +189,8 @@ select.inp { appearance:none; -webkit-appearance:none; padding-inline-end:36px; 
       font-size:14px; font-weight:600; line-height:1.2; background:rgb(var(--sheet)); box-shadow:var(--shadow); transition:transform .16s var(--ease-out); }
 .qa svg { color:rgb(var(--acc-text)); } .qa:active { transform:scale(.97); }
 .qa.on { background:rgb(var(--acc)); color:#0B1626; } .qa.on svg { color:inherit; }
+.qa-main { width:100%; min-height:76px; flex-direction:row; justify-content:flex-start; gap:14px; padding:14px 18px; text-align:start; }
+.qa-main b { display:block; font-size:19px; font-weight:700; } .qa-main .qa-sub { display:block; margin-top:2px; font-size:13.5px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chev { width:8px; height:8px; flex:none; border:solid rgb(var(--faint)); border-width:2px 2px 0 0; transform:rotate(45deg); } [dir="rtl"] .chev { transform:rotate(-135deg); }
 
 /* ---------- logo ---------- */

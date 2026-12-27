@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_ui.html" import dmon %}
+{% block title %}{{ t('ss_sw_title') }}{% endblock %}
+{% block content %}
+<form method="get" id="sw" class="stack">
+  <input type="hidden" name="set" value="1">
+  <div><h1 class="h-page">{{ t('ss_sw_title') }}</h1><p class="sub mt-1">{{ t('ss_sw_help') }}</p></div>
+
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('ss_sw_days') }}</h2><span class="meta num">{{ dates|length - skip|length }}</span></div>
+    <div class="sheet-bd"><p class="sub mb-3">{{ t('ss_sw_days_help') }}</p>
+      <div class="flex flex-wrap gap-1.5">
+        {% for d in dates %}<label class="relative"><input type="checkbox" name="held" value="{{ d.date }}" {% if d.date not in skip %}checked{% endif %} onchange="sw.submit()" class="peer sr-only"><span class="da-tab peer-checked:bg-ink peer-checked:text-card peer-focus-visible:outline peer-focus-visible:outline-2">{{ dmon(d.date, lang) }} <span class="n num">{{ d.present }}</span></span></label>{% else %}<div class="empty">{{ t('ss_sw_no_days') }}</div>{% endfor %}
+      </div></div>
+  </section>
+
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('ss_sw_players') }}</h2></div>
+    <div class="rows">
+      {% for p in players %}
+      <label class="row"><span class="flex-1 min-w-0"><span class="block truncate">{{ p.name }}</span>
+          {% if p.ended %}<span class="sub">{{ t('ss_sw_ended') }}</span>{% endif %}</span>
+        <span dir="ltr" class="num {{ 'font-semibold' if p.old != p.new }}">{% if p.old != p.new %}<span class="text-dim">{{ p.old }}</span> → {% endif %}{{ p.new }}/{{ p.total }}</span>
+        {% if p.ended %}<input type="checkbox" name="reopen" value="{{ p.sub }}" {% if p.sub in reopen %}checked{% endif %} class="w-5 h-5" aria-label="{{ t('ss_sw_reopen') }}">{% endif %}</label>
+      {% else %}<div class="empty">{{ t('no_subs') }}</div>{% endfor %}
+    </div>
+  </section>
+
+  <p class="sub">{{ t('ss_sw_note') }}</p>
+  <button class="btn btn-ink btn-block" formmethod="post" formaction="/sessions/switch">{{ t('ss_sw_go') }}</button>
+</form>
+{% endblock %}

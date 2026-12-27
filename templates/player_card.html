@@ -43,7 +43,7 @@
       </div>
       <div class="mt-6 grid grid-cols-3 gap-2 label">
         <div>{{ t('pt_started') }}<div class="pt-v !text-[15px] text-[#ECEEF2]">{{ dm(info.sub.start_date) if info.sub else '-' }}</div></div>
-        <div>{{ t('pt_ends') if info.active else t('pt_ended') }}<div class="pt-v !text-[15px] text-[#ECEEF2]">{{ dm(info.sub.expiry_date) if info.sub else '-' }}</div></div>
+        <div>{{ (t('pt_ends_around') if info.around else t('pt_ends')) if info.active else t('pt_ended') }}<div class="pt-v !text-[15px] text-[#ECEEF2]">{{ dm(info.sub.expiry_date) if info.sub else '-' }}</div></div>
         <div>{{ t('p_next') }}<div class="pt-v !text-[15px] text-[#ECEEF2]">{{ dm(info.next_session) }}</div></div>
       </div>
     </div>
@@ -60,7 +60,7 @@
           <div>
             <div class="k">{{ t('p_sessions_left') }}</div>
             <div class="v mid num">{{ info.left if info.active else 0 }}</div>
-            <div class="s num">{% if info.active %}{{ t('expires_on', d=dm(info.sub.expiry_date), days=info.days_left) }}{% else %}-{% endif %}</div>
+            <div class="s num">{% if info.active %}{{ t('pt_ends_around') ~ ' ' ~ dm(info.sub.expiry_date) if info.around else t('expires_on', d=dm(info.sub.expiry_date), days=info.days_left) }}{% else %}-{% endif %}</div>
           </div>
           <div>
             <div class="k">{{ t('att_rate') }}</div>
@@ -150,7 +150,7 @@
               <label class="field"><span class="label">{{ t('sub_start') }}</span><input name="start_date" type="date" value="{{ s.start_date }}" class="inp inp-sm num"></label>
               <label class="field"><span class="label">{{ t('sessions_count') }}</span><input name="sessions_total" type="number" min="1" value="{{ s.sessions_total }}" class="inp inp-sm num"></label>
               <label class="field"><span class="label">{{ t('p_price') }}</span><input name="price" type="number" step="0.5" value="{{ s.price }}" class="inp inp-sm num"></label>
-              <div class="col-span-3 sub">{{ t('sub_expiry_auto', d=s.expiry_date) }}</div>
+              <div class="col-span-3 sub">{{ t('sub_expiry_real', d=s.expiry_date) if s.flex else t('sub_expiry_auto', d=s.expiry_date) }}</div>
               <button class="btn btn-ink btn-sm col-span-3">{{ t('save') }}</button>
             </form>
             <form method="post" action="/subscriptions/{{ s.id }}/delete" class="mt-3 text-end" onsubmit="return confirm({{ t('confirm_delete_sub')|tojson|forceescape }})">

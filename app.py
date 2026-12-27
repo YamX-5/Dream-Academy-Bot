@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import threading
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from functools import wraps
 
@@ -22,6 +23,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import database as db
 import excel_io
 import assistant as ai
+import push
 from i18n import translate
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -56,7 +58,7 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.json.ensure_ascii = False
 
 # bump this string whenever the UI changes so you can confirm a fresh load
-BUILD = "v15.2 · 2026-12-28"
+BUILD = "v16.0 · 2026-12-28"
 # changes whenever a stylesheet or font does, so phones can keep them for good
 ASSET_V = int(max(e.stat().st_mtime for e in os.scandir(os.path.join(BASE_DIR, "static"))))
 
@@ -234,7 +236,7 @@ def inject_globals():
         "dir": "rtl" if lang == "ar" else "ltr",
         "t": lambda key, **kw: translate(lang, key, **kw),
         "wa_num": jordan_wa_number,
-        "BUILD": BUILD, "ASSET_V": ASSET_V, "payers": payers, "today_iso": date.today().isoformat(),
+        "BUILD": BUILD, "ASSET_V": ASSET_V, "payers": payers, "session_form": session_form, "clock": clock, "today_iso": date.today().isoformat(),
         "logo_svg_uri": LOGO_SVG_URI,
     }
 
@@ -343,11 +345,12 @@ def player_sub_info(con, player, settings=None):
         last = con.execute(
             "SELECT * FROM subscriptions WHERE player_id=? ORDER BY start_date DESC LIMIT 1", (player["id"],)
         ).fetchone()
-        return {"active": False, "sub": dict(last) if last else None, "left": 0, "days_left": 0,
+        return {"active": False, "around": False, "sub": dict(last) if last else None, "left": 0, "days_left": 0,
                 "upcoming": False, "next_session": None, "needs_renewal": True}
     prog = db.sub_progress(con, sub, settings)
     upcoming = date.fromisoformat(sub["start_date"]) > date.today()
-    return {"active": True, "sub": dict(sub), "left": prog["left"], "used": prog["used"],
+    return {"active": True, "around": bool(sub["flex"]) and len(prog["dates"]) < prog["total"],   # end date is a guess
+            "sub": dict(sub), "left": prog["left"], "used": prog["used"],
             "days_left": prog["days_left"], "upcoming": upcoming,
             "next_session": next((d.isoformat() for d in prog["dates"] if d >= date.today()), None),
             "needs_renewal": not upcoming and (prog["left"] <= 2 or prog["days_left"] <= 5)}
@@ -420,8 +423,9 @@ def dashboard():
     today_costs = db.session_costs_on(con, today)
     salaries_owed = db.salaries_unpaid(con)
     today_training = db.is_training_day(today, st)
+    next_sessions = con.execute("SELECT * FROM sessions WHERE date>=? AND cancelled=0 AND time<>'' ORDER BY date, time LIMIT 2", (today,)).fetchall()
     con.close()
-    return render_template("dashboard.html", kpis=kpis, alerts=alerts,
+    return render_template("dashboard.html", next_sessions=next_sessions, day_word=day_word, kpis=kpis, alerts=alerts,
                            pending=pending, bdays=bdays,
                            owed=owed, balance=balance, projection=projection,
                            frozen_count=frozen_count, today_training=today_training,
@@ -561,6 +565,7 @@ def player_card(pid):
     att = con.execute(
         "SELECT * FROM attendance WHERE player_id=? ORDER BY session_date DESC LIMIT 30", (pid,)).fetchall()
     att_stats = db.attendance_rate(con, pid)
+    subs = [db.with_live_dates(s, db.sub_progress(con, s, st)) if s["flex"] else s for s in subs]
     balance = db.player_balance(con, pid)
     freezes = con.execute("SELECT * FROM player_freezes WHERE player_id=? ORDER BY start_date DESC",
                           (pid,)).fetchall()
@@ -648,7 +653,7 @@ def portal_page(fn):
         try:
             # explicit columns: staff notes and the password never reach a portal page
             p = con.execute(
-                "SELECT p.id, p.full_name, p.username, p.status, p.join_date, p.pw_stamp, p.pw_hash IS NULL AS must_change, "
+                "SELECT p.id, p.group_id, p.full_name, p.username, p.status, p.join_date, p.pw_stamp, p.pw_hash IS NULL AS must_change, "
                 "g.name_en, g.name_ar, g.time_slot FROM players p LEFT JOIN groups g ON g.id=p.group_id "
                 "WHERE p.id=? AND p.status IN ('active','frozen')", (session.get("player_id"),)).fetchone()
             if not p or not p["pw_stamp"] or p["pw_stamp"] != session.get("stamp"):
@@ -679,13 +684,15 @@ def player_notices(con, p, info, balance, settings):
     elif info["upcoming"]:
         add("starts", "acc", sub["start_date"])
     elif info["left"] <= 2:
-        add("low" if info["left"] > 1 else ("last_one" if info["left"] else "last_day"), "warn", sub["expiry_date"], n=info["left"])
+        add("low" if info["left"] > 1 else ("last_one" if info["left"] else "last_day"), "warn", "" if info["around"] else sub["expiry_date"], n=info["left"])
     if balance > 0:
         add("owes", "warn", "", n=f"{balance:g}")
+    for s in my_sessions(con, p, cancelled=1):
+        add("cancelled", "warn", s["date"], when=clock(s["time"], lang))
     entries = db.schedule_entries(settings)
     for c in sorted(settings.get("closed_days") or [], key=lambda c: c["date"]):
         d = date.fromisoformat(c["date"])
-        if -3 <= (d - today).days <= 21 and d.weekday() in db.weekdays_on(entries, d):
+        if -3 <= (d - today).days <= 21 and d.weekday() in db.weekdays_on(entries, d) and not settings.get("flex_from"):
             add("off", "acc", c["date"], note=f" ({c['note']})" if c.get("note") else "")
     pay = con.execute("SELECT date, amount FROM payments WHERE player_id=? AND date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT 1",
                       (p["id"], (today - timedelta(days=14)).isoformat(), today.isoformat())).fetchone()
@@ -702,16 +709,58 @@ def portal(con, p):
     if p["status"] == "frozen":
         info["next_session"] = None
     today = date.today().isoformat()
+    announced = my_sessions(con, p) if p["status"] == "active" else []
+    # until real sessions are switched on, the weekly calendar is all there is to show
     upcoming = [d.isoformat() for d in db.sub_progress(con, info["sub"], st)["dates"] if d.isoformat() >= today] \
-        if info["active"] and p["status"] == "active" else []
+        if info["active"] and p["status"] == "active" and not st.get("flex_from") and not announced else []
+    if announced:
+        info["next_session"] = announced[0]["date"]
     balance = db.player_balance(con, p["id"])
     att = con.execute("SELECT session_date, status FROM attendance WHERE player_id=? ORDER BY session_date DESC LIMIT 12",
                       (p["id"],)).fetchall()
     pays = con.execute("SELECT date, amount, method, receipt_no FROM payments WHERE player_id=? ORDER BY date DESC, id DESC LIMIT 12",
                        (p["id"],)).fetchall()
-    return render_template("portal.html", role="player", p=p, info=info, upcoming=upcoming, balance=balance, att=att, pays=pays,
+    return render_template("portal.html", role="player", day_word=day_word, p=p, info=info, upcoming=upcoming, announced=announced, push_key=push.public_key(), balance=balance, att=att, pays=pays,
                            stats=db.attendance_rate(con, p["id"]), notices=player_notices(con, p, info, balance, st),
                            academy_wa=jordan_wa_number(st.get("academy_phone")), today=today)
+
+
+def push_contact():
+    """The site address push services ask for. No port: the library refuses one."""
+    return "https://" + request.host.split(":")[0]
+
+
+@app.route("/portal/push", methods=["POST"])
+@portal_page
+def portal_push(con, p):
+    """Remember this phone so session notifications reach it."""
+    d = request.get_json(silent=True) or {}
+    keys = d.get("keys") if isinstance(d.get("keys"), dict) else {}
+    end, key, auth = d.get("endpoint"), keys.get("p256dh"), keys.get("auth")
+    if not (isinstance(end, str) and push.valid_endpoint(end) and isinstance(key, str) and len(key) < 200
+            and isinstance(auth, str) and len(auth) < 60):
+        return jsonify({"error": "bad"}), 400
+    lang = current_lang()
+    con.execute("INSERT INTO push_subs (player_id, endpoint, p256dh, auth, lang) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(player_id, endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth, lang=excluded.lang",
+                (p["id"], end, key, auth, lang))
+    # a player keeps their 5 newest phones
+    con.execute("DELETE FROM push_subs WHERE player_id=? AND id NOT IN (SELECT id FROM push_subs WHERE player_id=? ORDER BY id DESC LIMIT 5)",
+                (p["id"], p["id"]))
+    con.commit()
+    sent = None
+    if d.get("hello"):
+        sent = push.send({"endpoint": end, "p256dh": key, "auth": auth},
+                         {"title": translate(lang, "ps_hello"), "body": translate(lang, "ps_hello_body"), "lang": lang, "tag": "hello"},
+                         push_contact())
+    return jsonify({"ok": True, "sent": sent})
+
+
+@app.route("/sw.js")
+def service_worker():
+    r = send_file(os.path.join(BASE_DIR, "static", "sw.js"), mimetype="text/javascript")
+    r.headers["Cache-Control"] = "no-cache"
+    return r
 
 
 @app.route("/portal/password", methods=["GET", "POST"])
@@ -908,6 +957,177 @@ def subscription_delete(sid):
     return redirect(url_for("player_card", pid=pid) if pid else url_for("players_page"))
 
 
+# ---------------- sessions: announced by the academy, a day before or the same day ----------------
+
+COURT_RATES = (5, 8)    # JD per hour: one-tap choices in the New session form
+
+
+def clock(hhmm, lang=None):
+    """'18:30' -> '6:30 PM' / '6:30 م'."""
+    if not re.fullmatch(r"\d\d:\d\d", hhmm or ""):
+        return ""
+    h = int(hhmm[:2])
+    am, pm = ("ص", "م") if (lang or current_lang()) == "ar" else ("AM", "PM")
+    return f"{h % 12 or 12}:{hhmm[3:]} {pm if h >= 12 else am}"
+
+
+def day_word(iso, lang):
+    """today / tomorrow / Wednesday 30/12."""
+    d = date.fromisoformat(iso)
+    away = (d - date.today()).days
+    if away in (0, 1):
+        return translate(lang, "ps_today" if away == 0 else "ps_tomorrow")
+    return translate(lang, "day_" + db.WEEKDAY_NAMES[[db._WD[n] for n in db.WEEKDAY_NAMES].index(d.weekday())]) + f" {d.day}/{d.month}"
+
+
+def my_sessions(con, p, cancelled=0):
+    """A player's announced sessions still ahead (or the ones just called off)."""
+    rows = con.execute("SELECT * FROM sessions WHERE date>=? AND cancelled=? AND (cancelled=0 OR date<=?) ORDER BY date, time",
+                       (date.today().isoformat(), cancelled, (date.today() + timedelta(days=21)).isoformat())).fetchall()
+    return [r for r in rows if not r["groups"] or p["group_id"] is None or p["group_id"] in db._ids(r["groups"])]
+
+
+def session_form():
+    """What the New session form starts with: groups, and last time's time, place and rent."""
+    con = db.get_db()
+    last = con.execute("SELECT s.time, s.place, s.groups, e.qty, e.unit_price FROM sessions s LEFT JOIN expenses e ON e.session_id=s.id "
+                       "WHERE s.auto=0 ORDER BY s.id DESC LIMIT 1").fetchone()
+    out = {"groups": con.execute("SELECT * FROM groups").fetchall(), "last": dict(last) if last else {}, "rates": COURT_RATES,
+           "places": [r["place"] for r in con.execute(
+               "SELECT place FROM sessions WHERE place<>'' GROUP BY place ORDER BY MAX(id) DESC LIMIT 8")],
+           "double_rent": con.execute("SELECT 1 FROM expenses WHERE recurring=2 AND category='court_rent' "
+                                      "AND (end_date IS NULL OR end_date>=?)", (date.today().isoformat(),)).fetchone()}
+    con.close()
+    return out
+
+
+@app.route("/sessions")
+@require_role("admin")
+def sessions_page():
+    con = db.get_db()
+    st, today = db.get_settings(), date.today().isoformat()
+    names = {g["id"]: (g["name_ar"] if current_lang() == "ar" else g["name_en"]) or g["name_ar"] or g["name_en"]
+             for g in con.execute("SELECT * FROM groups")}
+    here = {(r["d"], r["g"]): r["n"] for r in con.execute(
+        "SELECT session_date d, group_id g, COUNT(*) n FROM attendance WHERE status='present' GROUP BY d, g")}
+    rows = []
+    for r in con.execute("SELECT s.*, e.amount rent, e.qty, e.unit_price FROM sessions s LEFT JOIN expenses e ON e.session_id=s.id "
+                         "ORDER BY s.date DESC, s.time DESC LIMIT 80").fetchall():
+        ids = db._ids(r["groups"])
+        rows.append(dict(r, ids=ids, names=[names[g] for g in ids if g in names],
+                         present=sum(n for (d, g), n in here.items() if d == r["date"] and (not ids or g in ids))))
+    phones = con.execute("SELECT COUNT(DISTINCT s.player_id) n FROM push_subs s JOIN players p ON p.id=s.player_id WHERE p.status='active'").fetchone()["n"]
+    active = con.execute("SELECT COUNT(*) n FROM players WHERE status='active'").fetchone()["n"]
+    con.close()
+    return render_template("sessions.html", day_word=day_word, coming=[r for r in rows if r["date"] >= today and not r["cancelled"]][::-1],
+                           past=[r for r in rows if r["date"] < today or r["cancelled"]][:40], real=st.get("flex_from"),
+                           today=today, phones=phones, active=active, can_push=bool(push.public_key()))
+
+
+@app.route("/sessions/save", methods=["POST"])
+@require_role("admin")
+def sessions_save():
+    f, today = request.form, date.today()
+    day = f.get("day")
+    on = today.isoformat() if day == "today" else (today + timedelta(days=1)).isoformat() if day == "tomorrow" else _iso(f.get("date"))
+    at = f.get("time") if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", f.get("time") or "") else ""
+    if not on or not at or abs((date.fromisoformat(on) - today).days) > 90:
+        return redirect(url_for("sessions_page", error=1))
+
+    def num(key):
+        try:
+            v = float(db.norm_digits(f.get(key) or "0"))
+            return v if 0 <= v <= 1000 else 0
+        except ValueError:
+            return 0
+    price = num("rent_other") if f.get("rent") == "other" else num("rent")
+    con = db.get_db()
+    known = {r["id"] for r in con.execute("SELECT id FROM groups")}
+    groups = [g for g in f.getlist("groups", type=int) if g in known]
+    place, sid = (f.get("place") or "").strip()[:60], f.get("id", type=int)
+    text = ",".join(str(g) for g in sorted(set(groups)))
+    # a double tap must not make a second session
+    twin = None if sid else con.execute("SELECT id FROM sessions WHERE date=? AND time=? AND groups=? AND place=? AND cancelled=0",
+                                        (on, at, text, place)).fetchone()
+    kind = "changed" if sid else "new"
+    sid = twin["id"] if twin else db.save_real_session(con, sid, on, at, place, groups, price, num("hours"))
+    con.close()
+    tell = sid and not twin and f.get("tell") and on >= today.isoformat()
+    return redirect(url_for("sessions_page", tell=f"{kind}:{sid}" if tell else None, saved=1))
+
+
+@app.route("/sessions/<int:sid>/cancel", methods=["POST"])
+@require_role("admin")
+def sessions_cancel(sid):
+    con = db.get_db()
+    s = con.execute("SELECT date FROM sessions WHERE id=?", (sid,)).fetchone()
+    db.cancel_real_session(con, sid)
+    con.close()
+    tell = s and s["date"] >= date.today().isoformat()
+    return redirect(url_for("sessions_page", tell=f"cancelled:{sid}" if tell else None))
+
+
+@app.route("/api/sessions/<int:sid>/notify", methods=["POST"])
+@require_role("admin")
+def sessions_notify(sid):
+    """Send the notification for one session. Separate from saving, so a slow or blocked
+    network can never lose the session itself."""
+    kind = (request.get_json(silent=True) or {}).get("kind")
+    con = db.get_db()
+    s = con.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+    if not s or kind not in ("new", "changed", "cancelled", "remind") or s["date"] < date.today().isoformat() \
+            or bool(s["cancelled"]) != (kind == "cancelled"):
+        con.close()
+        return jsonify({"error": "kind"}), 400
+    ids, phones = db._ids(s["groups"]), {}
+    for r in con.execute("SELECT ps.*, p.group_id FROM push_subs ps JOIN players p ON p.id=ps.player_id WHERE p.status='active'").fetchall():
+        if not ids or r["group_id"] is None or r["group_id"] in ids:
+            phones[r["endpoint"]] = dict(r)       # one phone shared by siblings gets it once
+    con.close()
+
+    def message(lang):
+        day, at = day_word(s["date"], lang), clock(s["time"], lang)
+        body = s["place"] or ""
+        if kind == "cancelled":
+            body = translate(lang, "ps_cancelled_body")
+        return {"title": translate(lang, {"cancelled": "ps_cancelled", "changed": "ps_changed"}.get(kind, "ps_new"), day=day, at=at),
+                "body": body, "lang": lang, "tag": f"session-{sid}"}
+    text = {lang: message(lang) for lang in ("en", "ar")}
+    contact = push_contact()
+    with ThreadPoolExecutor(12) as pool:
+        results = dict(zip(phones, pool.map(lambda r: push.send(r, text[r["lang"] if r["lang"] in text else "en"], contact), phones.values())))
+    gone = [e for e, res in results.items() if res == "gone"]
+    if gone:
+        con = db.get_db()
+        con.executemany("DELETE FROM push_subs WHERE endpoint=?", [(e,) for e in gone])
+        con.commit()
+        con.close()
+    return jsonify({"ok": True, "sent": sum(r == "ok" for r in results.values()), "failed": sum(r == "failed" for r in results.values())})
+
+
+@app.route("/sessions/switch", methods=["GET", "POST"])
+@require_role("admin")
+def sessions_switch():
+    """Count packages by real sessions: see each player's old and new number, then confirm."""
+    f = request.values
+    con = db.get_db()
+    try:
+        if db.get_settings().get("flex_from"):
+            return redirect(url_for("sessions_page"))
+        found = db.switch_to_real(con)
+        listed = [d["date"] for d in found["dates"]]
+        held = set(f.getlist("held")) if f.get("set") else set(listed)
+        skip = {d for d in listed if d not in held}
+        reopen = set(f.getlist("reopen", type=int))
+        if request.method == "POST":
+            db.switch_to_real(con, skip, reopen, commit=True)
+            return redirect(url_for("sessions_page", switched=1))
+        rows = db.switch_to_real(con, skip) if skip else found
+        return render_template("sessions_switch.html", players=rows["players"], dates=found["dates"], skip=skip, reopen=reopen)
+    finally:
+        con.close()
+
+
 # ---------------- attendance ----------------
 
 @app.route("/attendance")
@@ -922,7 +1142,9 @@ def attendance_page():
     schedule = [{"from": f.isoformat(), "days": [n for n in db.WEEKDAY_NAMES if db._WD[n] in w]}
                 for f, w in db.schedule_entries(st)]
     closed = sorted(d.isoformat() for d in db.closed_dates(st))
-    return render_template("attendance.html", groups=groups, default_date=default_date,
+    ff = st.get("flex_from")
+    return render_template("attendance.html", groups=groups, default_date=default_date, flex_from=ff,
+                           real=sorted({d.isoformat() for d, _ in st["_sessions"] if ff and d.isoformat() >= ff}),
                            today=default_date, schedule=schedule, closed=closed)
 
 
@@ -1035,9 +1257,10 @@ def api_cancel_day():
     if not on:
         return jsonify({"error": "date"}), 400
     con = db.get_db()
+    tell = [r["id"] for r in con.execute("SELECT id FROM sessions WHERE date=? AND cancelled=0 AND date>=?", (on, date.today().isoformat()))]
     removed = db.cancel_session(con, on, data.get("note") or "")
     con.close()
-    return jsonify({"ok": True, "removed": removed})
+    return jsonify({"ok": True, "removed": removed, "tell": tell})
 
 
 @app.route("/api/attendance/summary")
@@ -1766,7 +1989,7 @@ def expenses_copy():
     if not src or not dst:
         return redirect(url_for("finance_page"))
     con = db.get_db()
-    rows = con.execute("SELECT * FROM expenses WHERE date LIKE ? AND COALESCE(recurring,0)=0",
+    rows = con.execute("SELECT * FROM expenses WHERE date LIKE ? AND COALESCE(recurring,0)=0 AND session_id IS NULL",
                        (src + "%",)).fetchall()
     for r in rows:
         day = (r["date"] or "")[8:10] or "01"

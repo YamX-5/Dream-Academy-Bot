@@ -1,0 +1,72 @@
+{# Add or change a training session. openSession() for a new one, openSession(data) to change one. #}
+{% set sf = session_form() %}{% set last = sf.last %}
+{% set rate = last.unit_price or 0 %}
+<div id="sessionSheet" class="ovl" role="dialog" aria-modal="true" aria-labelledby="sessionTitle">
+  <div class="panel">
+    <div class="panel-hd"><h3 id="sessionTitle">{{ t('ss_new') }}</h3>
+      <button type="button" onclick="closeSheet('sessionSheet')" class="btn btn-line btn-sm btn-icon ms-auto" aria-label="{{ t('close') }}">{{ icon('x','w-4 h-4') }}</button></div>
+    <form method="post" action="/sessions/save" id="ssForm" class="panel-bd grid gap-4" onsubmit="this.querySelector('.btn-ink').disabled = true">
+      <input type="hidden" name="id">
+      <div>
+        <div class="seg w-full" role="radiogroup" aria-label="{{ t('date') }}">
+          {% for v in ['today', 'tomorrow', 'date'] %}<label class="flex-1"><input type="radio" name="day" value="{{ v }}" {% if loop.first %}checked{% endif %} onchange="ssSync()"><span class="w-full justify-center">{{ t('ss_day_' ~ v) }}</span></label>{% endfor %}
+        </div>
+        <input type="date" name="date" class="inp num mt-2.5" aria-label="{{ t('date') }}" hidden>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <label class="field"><span class="label">{{ t('ss_time') }}</span><input type="time" name="time" required value="{{ last.time or '18:00' }}" class="inp num"></label>
+        <label class="field"><span class="label">{{ t('ss_place') }}</span><input name="place" list="ssPlaces" maxlength="60" value="{{ last.place or '' }}" class="inp" placeholder="{{ t('ss_place_ph') }}" autocomplete="off"></label>
+        <datalist id="ssPlaces">{% for p in sf.places %}<option value="{{ p }}">{% endfor %}</datalist>
+      </div>
+      <fieldset class="field"><legend class="label mb-1.5">{{ t('ss_rent') }}</legend>
+        <div class="seg w-full">
+          {% for v in [0] + sf.rates|list + ['other'] %}
+          <label class="flex-1"><input type="radio" name="rent" value="{{ v }}" onchange="ssSync()"><span class="w-full justify-center num">{{ t('ss_rent_none') if v == 0 else (t('ss_rent_other') if v == 'other' else v) }}</span></label>
+          {% endfor %}
+        </div>
+        <div class="grid grid-cols-2 gap-3 mt-2.5" id="ssRentMore">
+          <label class="field" id="ssOther"><span class="label">{{ t('ss_rent_price') }}</span><input name="rent_other" type="number" inputmode="decimal" step="0.5" min="0" max="1000" class="inp num" oninput="ssSync()"></label>
+          <label class="field"><span class="label">{{ t('ss_hours') }}</span><input name="hours" type="number" inputmode="decimal" step="0.5" min="0.5" max="24" class="inp num" oninput="ssSync()"></label>
+        </div>
+        <p class="sub mt-2" id="ssTotal" aria-live="polite"></p>
+        {% if sf.double_rent %}<p class="sub mt-1 text-warn">{{ t('ss_double') }}</p>{% endif %}
+      </fieldset>
+      {% if sf.groups|length > 1 %}
+      <fieldset class="field"><legend class="label mb-1.5">{{ t('ss_groups') }}</legend>
+        <div class="flex flex-wrap gap-1.5">
+          <button type="button" class="da-tab" id="ssAll" onclick="ssForm.querySelectorAll('[name=groups]').forEach(g => g.checked = false); ssSync()">{{ t('ss_everyone') }}</button>
+          {% for g in sf.groups %}<label class="relative"><input type="checkbox" name="groups" value="{{ g.id }}" class="peer sr-only" onchange="ssSync()"><span class="da-tab peer-checked:bg-ink peer-checked:text-card peer-focus-visible:outline peer-focus-visible:outline-2">{{ (g.name_ar if lang == 'ar' else g.name_en) or g.name_ar or g.name_en }}</span></label>{% endfor %}
+        </div>
+      </fieldset>
+      {% endif %}
+      <label class="flex items-center gap-2.5"><input type="checkbox" name="tell" value="1" checked class="w-5 h-5"><span>{{ t('ss_tell') }}</span></label>
+      <button class="btn btn-ink btn-block" id="ssSave">{{ t('ss_add') }}</button>
+    </form>
+  </div>
+</div>
+<script>
+const ssForm = document.getElementById('ssForm');
+function ssRent(price, hours) {
+  const known = [...ssForm.rent].find(r => r.value === String(price || 0));
+  (known || [...ssForm.rent].find(r => r.value === 'other')).checked = true;
+  ssForm.rent_other.value = known ? '' : price; ssForm.hours.value = hours || 1;
+}
+function ssSync() {
+  const f = ssForm, pick = f.rent.value, other = pick === 'other', price = other ? parseFloat(f.rent_other.value) || 0 : parseFloat(pick) || 0;
+  f.date.hidden = f.day.value !== 'date'; f.date.required = !f.date.hidden;
+  document.getElementById('ssRentMore').hidden = pick === '0'; document.getElementById('ssOther').hidden = !other;
+  f.hours.disabled = pick === '0'; f.rent_other.disabled = !other;
+  const total = Math.round(price * (parseFloat(f.hours.value) || 0) * 100) / 100;
+  document.getElementById('ssTotal').textContent = total ? {{ t('ss_total')|tojson }}.replace('{n}', total) : '';
+  const all = document.getElementById('ssAll'); if (all) all.classList.toggle('on', !f.querySelector('[name=groups]:checked'));
+}
+function openSession(s) {
+  const f = ssForm; f.reset(); f.id.value = s ? s.id : '';
+  ssRent(s ? s.price : {{ rate|tojson }}, s ? s.hours : {{ (last.qty or 1)|tojson }});
+  if (s) { f.day.value = 'date'; f.date.value = s.date; f.time.value = s.time; f.place.value = s.place; }
+  f.querySelectorAll('[name=groups]').forEach(g => g.checked = !!s && s.groups.includes(+g.value));
+  document.getElementById('sessionTitle').textContent = s ? {{ t('ss_change')|tojson }} : {{ t('ss_new')|tojson }};
+  document.getElementById('ssSave').textContent = s ? {{ t('save')|tojson }} : {{ t('ss_add')|tojson }};
+  ssSync(); openSheet('sessionSheet');
+}
+</script>

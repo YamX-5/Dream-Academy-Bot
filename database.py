@@ -258,6 +258,25 @@ def _migrate(con):
         if col not in cols:
             con.execute(f"ALTER TABLE players ADD COLUMN {col} TEXT")
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_players_username ON players(username)")
+    # real sessions: what was actually announced or held. groups = "1,3", empty = everyone.
+    # auto = made by an attendance mark, so it goes away with its last mark
+    con.execute("""CREATE TABLE IF NOT EXISTS sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, time TEXT DEFAULT '', place TEXT DEFAULT '',
+        groups TEXT DEFAULT '', auto INTEGER DEFAULT 0, cancelled INTEGER DEFAULT 0)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS push_subs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL REFERENCES players(id), endpoint TEXT NOT NULL,
+        p256dh TEXT NOT NULL, auth TEXT NOT NULL, lang TEXT DEFAULT 'en', UNIQUE(player_id, endpoint))""")
+    # the group a player was in until a date, so moving them never rewrites old sessions
+    con.execute("""CREATE TABLE IF NOT EXISTS player_groups (
+        player_id INTEGER NOT NULL, group_id INTEGER, until TEXT NOT NULL)""")
+    con.execute("""CREATE TRIGGER IF NOT EXISTS trg_player_group AFTER UPDATE OF group_id ON players
+        WHEN OLD.group_id IS NOT NEW.group_id BEGIN
+        INSERT INTO player_groups VALUES (OLD.id, OLD.group_id, date('now','localtime')); END""")
+    # flex: 0 = counted by the weekly calendar, 1 = by real sessions, 2 = the same, queued behind another package
+    if "flex" not in {r["name"] for r in con.execute("PRAGMA table_info(subscriptions)")}:
+        con.execute("ALTER TABLE subscriptions ADD COLUMN flex INTEGER NOT NULL DEFAULT 0")
+    if "session_id" not in {r["name"] for r in con.execute("PRAGMA table_info(expenses)")}:
+        con.execute("ALTER TABLE expenses ADD COLUMN session_id INTEGER")
     for table in ("subscriptions", "payments", "player_freezes"):
         con.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_player ON {table}(player_id)")
     # players frozen before freeze periods existed get an open freeze row
@@ -275,18 +294,28 @@ def _migrate(con):
 
 
 def get_settings():
+    """The saved settings, plus `_sessions`: every real session as (date, group ids)."""
     if READING.get() is not None:
-        return copy.deepcopy(READING.get())
+        held = READING.get()
+        return {**copy.deepcopy({k: v for k, v in held.items() if k != "_sessions"}), "_sessions": held["_sessions"]}
     con = get_db()
     row = con.execute("SELECT data FROM settings WHERE id=1").fetchone()
+    real = load_sessions(con)
     con.close()
     data = dict(DEFAULT_SETTINGS)
     if row:
         data.update(json.loads(row["data"]))
+    data["_sessions"] = real
     return data
 
 
+def load_sessions(con):
+    return tuple((_d(r["date"]), frozenset(int(g) for g in r["groups"].split(",") if g))
+                 for r in con.execute("SELECT date, groups FROM sessions WHERE cancelled=0 ORDER BY date"))
+
+
 def save_settings(data):
+    data = {k: v for k, v in data.items() if not k.startswith("_")}
     con = get_db()
     con.execute("UPDATE settings SET data=? WHERE id=1", (json.dumps(data, ensure_ascii=False),))
     con.commit()
@@ -377,6 +406,8 @@ def set_training_days(settings, days, effective_from):
 def is_training_day(d, settings=None):
     settings = settings or get_settings()
     d = _d(d)
+    if flex_from(settings) and d >= flex_from(settings):
+        return any(x == d for x, _ in settings["_sessions"])
     return d.weekday() in weekdays_on(schedule_entries(settings), d) and d not in closed_dates(settings)
 
 
@@ -420,9 +451,23 @@ def _session_dates(d, count, entries, closed, freezes, today):
     return tuple(out)
 
 
+def flex_from(settings):
+    """First day counted by real sessions (start of the month it was switched on), or None."""
+    v = settings.get("flex_from")
+    return _d(v) if v else None
+
+
 def sessions_between(d1, d2, settings=None):
-    """Every training session date in [d1, d2] (inclusive)."""
+    """Every training session date in [d1, d2] (inclusive). Once real sessions are on,
+    those count; days not announced yet are guessed from the usual weekdays."""
     settings = settings or get_settings()
+    ff = flex_from(settings)
+    if ff and _d(d2) >= ff:
+        d1, d2 = _d(d1), _d(d2)
+        before = sessions_between(d1, ff - timedelta(days=1), {**settings, "flex_from": None}) if d1 < ff else []
+        real = {d for d, _ in settings["_sessions"] if max(d1, ff) <= d <= d2}
+        guess = sessions_between(max(d1, date.today() + timedelta(days=1)), d2, {**settings, "flex_from": None})
+        return before + sorted(real.union(guess))
     entries = schedule_entries(settings)
     closed = closed_dates(settings)
     d, end, out = _d(d1), _d(d2), []
@@ -473,6 +518,8 @@ def sub_progress(con, sub, settings=None, freezes=None):
     Returns {total, used, left, expiry, days_left, active, dates}.
     """
     settings = settings or get_settings()
+    if sub["flex"]:
+        return flex_progress(con, sub["player_id"], settings, freezes)[sub["id"]]
     total = int(sub["sessions_total"] or 0)
     # legacy: freezes before player_freezes existed shifted the calendar by N days
     paused = int(sub["paused_days"]) if ("paused_days" in sub.keys() and sub["paused_days"]) else 0
@@ -490,7 +537,45 @@ def sub_progress(con, sub, settings=None, freezes=None):
     exp = _d(expiry_iso)
     return {"total": total, "used": used, "left": left, "expiry": expiry_iso,
             "days_left": (exp - today).days, "active": today <= exp,
-            "dates": sched}
+            "dates": sched, "start": sub["start_date"]}
+
+
+def player_session_dates(con, player_id, settings):
+    """Real session dates for the group the player was in on each date.
+    With no group set, every session counts, as the weekly calendar did."""
+    p = con.execute("SELECT group_id FROM players WHERE id=?", (player_id,)).fetchone()
+    old = con.execute("SELECT group_id, until FROM player_groups WHERE player_id=? ORDER BY until, rowid", (player_id,)).fetchall()
+
+    def group_on(d):
+        return next((r["group_id"] for r in old if d.isoformat() < r["until"]), p["group_id"] if p else None)
+    return sorted({d for d, groups in settings["_sessions"] if not groups or group_on(d) is None or group_on(d) in groups})
+
+
+def flex_progress(con, player_id, settings, freezes=None):
+    """{subscription id: progress} for packages counted by real sessions. Each session
+    date uses up one package only, the oldest unfinished first. `dates` holds announced
+    sessions only; while a package is not full its expiry is a guess from the usual days."""
+    freezes = freeze_ranges(con, player_id) if freezes is None else freezes
+    skip, today, day = _freeze_skipper(freezes), date.today(), timedelta(days=1)
+    pool = [d for d in player_session_dates(con, player_id, settings) if not (skip and skip(d))]
+    out, prev = {}, None
+    for s in con.execute("SELECT * FROM subscriptions WHERE player_id=? AND flex>0 ORDER BY start_date, id",
+                         (player_id,)).fetchall():
+        total, start = int(s["sessions_total"] or 0), _d(s["start_date"])
+        if s["flex"] == 2 and prev and len(prev["dates"]) >= prev["total"]:   # queued: starts when the one before is used up
+            start = min(start, _d(prev["expiry"]) + day)
+        dates = [d for d in pool if d >= start][:total]
+        pool = [d for d in pool if d not in dates]
+        used, missing = sum(1 for d in dates if d <= today), total - len(dates)
+        last = dates[-1] if dates else start
+        if missing > 0:
+            base = max([today, last, start - day] + ([_d(prev["expiry"])] if prev and s["flex"] == 2 else []))
+            guess = session_dates(base + day, missing, {**settings, "flex_from": None}, freezes)
+            last = guess[-1] if guess else base + timedelta(days=int(settings.get("expiry_days", 35)))
+        prev = out[s["id"]] = {
+            "total": total, "used": used, "left": total - used, "expiry": last.isoformat(), "days_left": (last - today).days,
+            "active": used < total or last >= today, "dates": dates, "start": start.isoformat()}
+    return out
 
 
 def get_active_subscription(con, player_id, settings=None):
@@ -502,28 +587,40 @@ def get_active_subscription(con, player_id, settings=None):
         (player_id,)).fetchall()
     today = date.today()
     freezes = freeze_ranges(con, player_id) if subs else []
-    progs = [(s, sub_progress(con, s, settings, freezes)) for s in subs]
+    flex = flex_progress(con, player_id, settings, freezes) if any(s["flex"] for s in subs) else {}
+    progs = [(s, flex.get(s["id"]) or sub_progress(con, s, settings, freezes)) for s in subs]
     live = [s for s, p in progs if p["active"]]
     # the package running today wins; otherwise the next one waiting to start
-    current = [s for s in live if _d(s["start_date"]) <= today]
+    current = [s for s, p in progs if p["active"] and _d(p["start"]) <= today]
+    current = [s for s in current if s["flex"]][-1:] or current     # real sessions use up the oldest package first
     found = current[0]["id"] if current else (live[-1]["id"] if live else None)
     changes = []
     for s, prog in progs:
         if s["id"] == found:
             new_status = "active"
         elif prog["active"]:
-            new_status = "active" if _d(s["start_date"]) > today else "finished"
+            new_status = "active" if _d(prog["start"]) > today or s["flex"] else "finished"
         else:
             new_status = "finished" if prog["used"] >= prog["total"] else "expired"
-        if (s["sessions_used"] != prog["used"] or s["expiry_date"] != prog["expiry"] or s["status"] != new_status):
-            changes.append((prog["used"], prog["expiry"], new_status, s["id"]))
+        # a guessed end date moves every day, so on its own it is not worth a write
+        if (s["sessions_used"] != prog["used"] or s["status"] != new_status or s["start_date"] != prog["start"]
+                or (s["expiry_date"] != prog["expiry"] and not s["flex"])):
+            changes.append((prog["used"], prog["expiry"], new_status, prog["start"], s["id"]))
     if changes:
         con.commit()        # let go of the read lock first, so the write can wait its turn
-        con.executemany("UPDATE subscriptions SET sessions_used=?, expiry_date=?, status=? WHERE id=?", changes)
+        con.executemany("UPDATE subscriptions SET sessions_used=?, expiry_date=?, status=?, start_date=? WHERE id=?", changes)
         con.commit()
         if READING.get() is not None:
             con.execute("BEGIN")
-    return con.execute("SELECT * FROM subscriptions WHERE id=?", (found,)).fetchone() if found else None
+    if not found:
+        return None
+    return with_live_dates(con.execute("SELECT * FROM subscriptions WHERE id=?", (found,)).fetchone(),
+                           next(p for s, p in progs if s["id"] == found))
+
+
+def with_live_dates(sub, prog):
+    """A subscription row as a dict showing today's figures instead of the stored ones."""
+    return dict(sub, sessions_used=prog["used"], expiry_date=prog["expiry"], start_date=prog["start"])
 
 
 def covered_on(con, player_id, d, settings=None):
@@ -531,7 +628,8 @@ def covered_on(con, player_id, d, settings=None):
     settings = settings or get_settings()
     d = _d(d)
     for s in con.execute("SELECT * FROM subscriptions WHERE player_id=?", (player_id,)).fetchall():
-        if _d(s["start_date"]) <= d <= _d(sub_progress(con, s, settings)["expiry"]):
+        prog = sub_progress(con, s, settings)
+        if _d(prog["start"]) <= d <= _d(prog["expiry"]):
             return True
     return False
 
@@ -542,7 +640,7 @@ def refresh_unpaid(con, player_id, settings=None):
     wasn't frozen. A late (backdated) renewal therefore clears old flags."""
     settings = settings or get_settings()
     subs = con.execute("SELECT * FROM subscriptions WHERE player_id=?", (player_id,)).fetchall()
-    periods = [(_d(s["start_date"]), _d(sub_progress(con, s, settings)["expiry"])) for s in subs]
+    periods = [(_d(p["start"]), _d(p["expiry"])) for p in (sub_progress(con, s, settings) for s in subs)]
     skip = _freeze_skipper(freeze_ranges(con, player_id))
     for a in con.execute("SELECT id, session_date, status, unpaid, COALESCE(trial,0) trial "
                          "FROM attendance WHERE player_id=?", (player_id,)).fetchall():
@@ -585,13 +683,18 @@ def create_subscription(con, player_id, start_date, price=None, sessions_total=N
     sessions_total = int(sessions_total if sessions_total not in (None, "") else st["sessions_per_month"])
     amount = float(amount if amount not in (None, "") else price)
     expiry = subscription_expiry(start_date, sessions_total, st)
+    flex = 0
+    if flex_from(st):
+        # queued only when it follows straight on: a start chosen for later stays there
+        ends = [_d(p["expiry"]) for p in flex_progress(con, player_id, st).values() if p["used"] < p["total"]]
+        flex = 2 if ends and _d(start_date) <= max(ends) + timedelta(days=1) else 1
     con.execute(
         "UPDATE subscriptions SET status='finished' WHERE player_id=? AND status='active'", (player_id,)
     )
     cur = con.execute(
-        "INSERT INTO subscriptions (player_id,start_date,sessions_total,sessions_used,price,expiry_date,status,paused_days) "
-        "VALUES (?,?,?,0,?,?,'active',0)",
-        (player_id, start_date, sessions_total, price, expiry),
+        "INSERT INTO subscriptions (player_id,start_date,sessions_total,sessions_used,price,expiry_date,status,paused_days,flex) "
+        "VALUES (?,?,?,0,?,?,'active',0,?)",
+        (player_id, start_date, sessions_total, price, expiry, flex),
     )
     sub_id = cur.lastrowid
     receipt = None
@@ -602,6 +705,7 @@ def create_subscription(con, player_id, start_date, price=None, sessions_total=N
             (player_id, sub_id, amount, pay_date or today_str(), method, note, receipt),
         )
     con.commit()
+    get_active_subscription(con, player_id, st)
     refresh_unpaid(con, player_id, st)
     return sub_id, receipt
 
@@ -669,7 +773,8 @@ def delete_player(con, player_id):
     con.execute("DELETE FROM attendance WHERE player_id=?", (player_id,))
     con.execute("DELETE FROM payments WHERE player_id=?", (player_id,))
     con.execute("DELETE FROM subscriptions WHERE player_id=?", (player_id,))
-    con.execute("DELETE FROM player_freezes WHERE player_id=?", (player_id,))
+    for table in ("player_freezes", "player_groups", "push_subs"):
+        con.execute(f"DELETE FROM {table} WHERE player_id=?", (player_id,))
     con.execute("DELETE FROM players WHERE id=?", (player_id,))
     con.commit()
 
@@ -677,6 +782,8 @@ def delete_player(con, player_id):
 def mark_attendance(con, player_id, session_date, group_id, status, marked_by=""):
     """Set/update attendance. Sessions are consumed by the calendar, not by
     attendance; this only records the mark and flags trial / unpaid."""
+    if status not in (None, "none"):
+        ensure_session(con, session_date, group_id)
     st = get_settings()
     existing = con.execute(
         "SELECT * FROM attendance WHERE player_id=? AND session_date=?", (player_id, session_date)
@@ -690,6 +797,7 @@ def mark_attendance(con, player_id, session_date, group_id, status, marked_by=""
         if existing:
             con.execute("DELETE FROM attendance WHERE id=?", (existing["id"],))
         con.commit()
+        drop_empty_session(con, session_date)
         return {"status": "none", "unpaid": False, "trial": False}
 
     unpaid = 0
@@ -755,6 +863,10 @@ def cancel_session(con, on, note="", settings=None):
     one session) and any attendance already marked that day is removed.
     Returns the number of attendance marks deleted."""
     settings = settings or get_settings()
+    held = con.execute("SELECT id FROM sessions WHERE date=? AND cancelled=0", (on,)).fetchall()
+    gone = sum(cancel_real_session(con, r["id"]) for r in held)
+    if flex_from(settings) and _d(on) >= flex_from(settings):
+        return gone
     days = [c for c in (settings.get("closed_days") or []) if isinstance(c, dict) and c.get("date") != on]
     days.append({"date": on, "note": (note or "").strip()[:60]})
     settings["closed_days"] = days
@@ -770,6 +882,179 @@ def cancel_session(con, on, note="", settings=None):
     for p in {r["player_id"] for r in rows}:
         refresh_unpaid(con, p, settings)
     return len(rows)
+
+
+# ----- real sessions (announced, or created by marking attendance) -----
+
+def _ids(text):
+    return [int(g) for g in (text or "").split(",") if g]
+
+
+def refresh_groups(con, groups, settings=None):
+    """Sessions changed: recheck packages and unpaid flags of everyone they concern."""
+    settings = settings or get_settings()
+    # group moves are rare, so everyone who ever changed group is rechecked too
+    for p in con.execute("SELECT id, group_id FROM players WHERE status IN ('active','frozen')").fetchall():
+        if not groups or p["group_id"] is None or p["group_id"] in groups or con.execute(
+                "SELECT 1 FROM player_groups WHERE player_id=?", (p["id"],)).fetchone():
+            get_active_subscription(con, p["id"], settings)
+            refresh_unpaid(con, p["id"], settings)
+
+
+def ensure_session(con, on, group_id):
+    """Marking attendance on a day nobody announced means a session was held."""
+    st = get_settings()
+    if not flex_from(st) or not group_id or not flex_from(st).isoformat() <= on <= today_str():
+        return
+    if any(d == _d(on) and (not g or int(group_id) in g) for d, g in st["_sessions"]):
+        return
+    row = con.execute("SELECT * FROM sessions WHERE date=? AND auto=1 AND cancelled=0", (on,)).fetchone()
+    if row:
+        con.execute("UPDATE sessions SET groups=? WHERE id=?", (f"{row['groups']},{int(group_id)}", row["id"]))
+    else:
+        con.execute("INSERT INTO sessions (date, groups, auto) VALUES (?,?,1)", (on, str(int(group_id))))
+    con.commit()
+    refresh_groups(con, {int(group_id)})
+
+
+def drop_empty_session(con, on):
+    """Undo ensure_session once its marks are gone, so a mis-tap costs nobody a session."""
+    row = con.execute("SELECT * FROM sessions WHERE date=? AND auto=1 AND cancelled=0", (on,)).fetchone()
+    if not row or not flex_from(get_settings()):
+        return
+    marked = {r["group_id"] for r in con.execute("SELECT DISTINCT group_id FROM attendance WHERE session_date=?", (on,))}
+    keep = [g for g in _ids(row["groups"]) if g in marked]
+    if keep == _ids(row["groups"]):
+        return
+    if keep:
+        con.execute("UPDATE sessions SET groups=? WHERE id=?", (",".join(map(str, keep)), row["id"]))
+    else:
+        con.execute("DELETE FROM sessions WHERE id=?", (row["id"],))
+    con.commit()
+    refresh_groups(con, set(_ids(row["groups"])) - set(keep))
+
+
+def save_real_session(con, sid, on, time_, place, groups, price=0, hours=0):
+    """Add (sid None) or change a session, with its court rent. Returns its id."""
+    text, old = ",".join(str(g) for g in sorted(set(groups))), None
+    if sid:
+        old = con.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+        if not old:
+            return None
+        con.execute("UPDATE sessions SET date=?, time=?, place=?, groups=?, auto=0, cancelled=0 WHERE id=?",
+                    (on, time_, place, text, sid))
+    else:
+        sid = con.execute("INSERT INTO sessions (date, time, place, groups) VALUES (?,?,?,?)",
+                          (on, time_, place, text)).lastrowid
+    # it takes over what attendance marks had already created for the same groups
+    for r in con.execute("SELECT * FROM sessions WHERE date=? AND auto=1 AND id<>?", (on, sid)).fetchall():
+        rest = [g for g in _ids(r["groups"]) if groups and g not in groups]
+        if rest:
+            con.execute("UPDATE sessions SET groups=? WHERE id=?", (",".join(map(str, rest)), r["id"]))
+        else:
+            con.execute("DELETE FROM sessions WHERE id=?", (r["id"],))
+    amount = round(price * hours, 2)
+    rent = con.execute("SELECT id FROM expenses WHERE session_id=?", (sid,)).fetchone()
+    if amount <= 0:
+        con.execute("DELETE FROM expenses WHERE session_id=?", (sid,))
+    elif rent:
+        con.execute("UPDATE expenses SET date=?, amount=?, qty=?, unit_price=?, note=? WHERE id=?",
+                    (on, amount, hours, price, place or "Court", rent["id"]))
+    else:
+        con.execute("INSERT INTO expenses (date, category, amount, note, recurring, qty, unit_price, session_id) "
+                    "VALUES (?,'court_rent',?,?,0,?,?,?)", (on, amount, place or "Court", hours, price, sid))
+    con.commit()
+    if flex_from(get_settings()):
+        everyone = not groups or (old and not old["groups"])
+        refresh_groups(con, set() if everyone else set(groups) | set(_ids(old["groups"]) if old else []))
+    return sid
+
+
+def cancel_real_session(con, sid):
+    """The session did not happen: nobody loses one, the rent and that day's marks go.
+    The row stays (cancelled) so players can be told. Returns the marks removed."""
+    s = con.execute("SELECT * FROM sessions WHERE id=? AND cancelled=0", (sid,)).fetchone()
+    if not s:
+        return 0
+    con.execute("DELETE FROM expenses WHERE session_id=?", (sid,))
+    con.execute("UPDATE sessions SET cancelled=1 WHERE id=?", (sid,))
+    con.commit()
+    st, removed, groups = get_settings(), 0, set(_ids(s["groups"]))
+    if not flex_from(st):
+        return 0
+    others = [g for d, g in st["_sessions"] if d == _d(s["date"])]      # another session that same day
+    for r in con.execute("SELECT id, player_id, group_id, COALESCE(trial,0) trial FROM attendance WHERE session_date=?",
+                         (s["date"],)).fetchall():
+        if (groups and r["group_id"] not in groups) or any(not g or r["group_id"] in g for g in others):
+            continue
+        if r["trial"]:
+            con.execute("UPDATE players SET trial_used=0 WHERE id=?", (r["player_id"],))
+        con.execute("DELETE FROM attendance WHERE id=?", (r["id"],))
+        removed += 1
+    con.commit()
+    refresh_groups(con, groups, st)
+    return removed
+
+
+def switch_to_real(con, skip=(), reopen=(), commit=False):
+    """Count packages by real sessions from now on. Past sessions come from attendance:
+    a day counts for a group when somebody in it was marked. Finished packages and earlier
+    months stay as they are; a package the calendar ended early is brought back only when
+    listed in `reopen`. commit=False works out the same result and undoes it (preview)."""
+    st, today = get_settings(), date.today()
+    if flex_from(st):
+        return None
+    con.commit()
+    if commit:
+        _safety_copy("before-real-sessions")
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        picked = []
+        for p in con.execute("SELECT id, full_name FROM players WHERE status IN ('active','frozen') ORDER BY full_name").fetchall():
+            subs = con.execute("SELECT * FROM subscriptions WHERE player_id=? ORDER BY start_date, id", (p["id"],)).fetchall()
+            progs = [(s, sub_progress(con, s, st)) for s in subs]
+            live = [(s, g) for s, g in progs if g["active"]]
+            ended = not live
+            if ended:
+                live = [(s, g) for s, g in progs[-1:] if g["days_left"] >= -45]
+            for i, (s, g) in enumerate(live):
+                con.execute("UPDATE subscriptions SET flex=? WHERE id=?", (2 if i and _d(s["start_date"]) <= _d(live[i - 1][1]["expiry"]) + timedelta(days=1) else 1, s["id"]))
+                picked.append((p, s, g, ended))
+        first = min([s["start_date"] for _, s, _, _ in picked], default=today.isoformat())
+        held = {}
+        for r in con.execute("SELECT session_date d, group_id g, SUM(status='present') here FROM attendance WHERE status IN "
+                             "('present','absent') AND group_id IS NOT NULL AND session_date<=? GROUP BY d, g ORDER BY d",
+                             (today.isoformat(),)).fetchall():
+            held.setdefault(r["d"], []).append((r["g"], r["here"]))
+        known = load_sessions(con)
+        for d, groups in held.items():
+            new = [str(g) for g, _ in groups if not any(x == _d(d) and (not gs or g in gs) for x, gs in known)]
+            if new and d not in skip:
+                con.execute("INSERT INTO sessions (date, groups, auto) VALUES (?,?,1)", (d, ",".join(new)))
+        st.update(flex_from=today.replace(day=1).isoformat(), _sessions=load_sessions(con))
+        rows = []
+        for p, s, old, ended in picked:
+            new = flex_progress(con, p["id"], st)[s["id"]]
+            if ended and new["left"] <= 0:
+                con.execute("UPDATE subscriptions SET flex=0 WHERE id=?", (s["id"],))
+                continue
+            rows.append({"sub": s["id"], "name": p["full_name"], "total": new["total"], "old": old["used"],
+                         "new": new["used"], "ended": ended})
+            if ended and s["id"] not in reopen:
+                con.execute("UPDATE subscriptions SET flex=0 WHERE id=?", (s["id"],))
+        out = {"players": rows, "dates": [{"date": d, "present": sum(n for _, n in g)} for d, g in held.items() if d >= first]}
+        if not commit:
+            con.rollback()
+            return out
+        data = json.loads(con.execute("SELECT data FROM settings WHERE id=1").fetchone()["data"])
+        data["flex_from"] = st["flex_from"]
+        con.execute("UPDATE settings SET data=? WHERE id=1", (json.dumps(data, ensure_ascii=False),))
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    refresh_groups(con, set())
+    return out
 
 
 def suggest_group(con, birth_date, gender):
@@ -876,7 +1161,8 @@ def restart_finance(con):
     flag = "CASE WHEN substr(date,1,7)=? THEN 2 ELSE 1 END"
     con.execute(f"UPDATE payments SET settled={flag} WHERE settled=0 AND date<=?", (month, end))
     con.execute("UPDATE salary_payouts SET settled=1 WHERE settled=0 AND date<=?", (end,))
-    con.execute(f"UPDATE expenses SET settled={flag} WHERE settled=0 AND date<=? AND COALESCE(recurring,0)=0", (month, end))
+    con.execute(f"UPDATE expenses SET settled={flag} WHERE settled=0 AND date<=? AND COALESCE(recurring,0)=0 "
+                "AND (session_id IS NULL OR date<=?)", (month, end, today_str()))
     con.execute("UPDATE expenses SET settled=1 WHERE settled=0 AND recurring>0 AND date<=?", (end,))
     con.execute(f"UPDATE events SET settled={flag} WHERE settled=0 AND amount>0 AND date<=?", (month, today_str()))
     data = json.loads(con.execute("SELECT data FROM settings WHERE id=1").fetchone()["data"])
@@ -1082,6 +1368,10 @@ def _session_values(con, settings):
         if total <= 0:
             continue
         dates = sub_progress(con, s, settings)["dates"]
+        if s["flex"]:       # months before the switch keep what they earned by the calendar
+            ff = flex_from(settings)
+            before = [d for d in session_dates(s["start_date"], total, settings, freeze_ranges(con, s["player_id"])) if d < ff]
+            dates = (before + [d for d in dates if d >= ff])[:total]
         out.append(((s["price"] or 0) / total, dates))
     return out
 

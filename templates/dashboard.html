@@ -15,8 +15,11 @@
     </div>
   </div>
 
+  <button type="button" class="qa on qa-main" onclick="openSession()">{{ icon('plus','w-7 h-7') }}
+    <span class="flex-1 min-w-0"><b>{{ t('ss_new') }}</b>
+      <span class="qa-sub">{% for s in next_sessions %}{{ day_word(s.date, lang)|capitalize }} {{ clock(s.time) }}{% if s.place %}, {{ s.place }}{% endif %}{% if not loop.last %} · {% endif %}{% else %}{{ t('ss_none_yet') }}{% endfor %}</span></span></button>
   <div class="grid grid-cols-3 gap-2.5">
-    <button type="button" class="qa on" onclick="openSheet('receiveSheet')">{{ icon('wallet','w-6 h-6') }}{{ t('rc_title') }}</button>
+    <button type="button" class="qa" onclick="openSheet('receiveSheet')">{{ icon('wallet','w-6 h-6') }}{{ t('rc_title') }}</button>
     <a href="/attendance" class="qa">{{ icon('attendance','w-6 h-6') }}{{ t('hero_cta') }}</a>
     <a href="/players/new" class="qa">{{ icon('plus','w-6 h-6') }}{{ t('d_add_player') }}</a>
   </div>
@@ -185,6 +188,7 @@
     {% endfor %}
   </section>
 </div>
+{% include "_session.html" %}
 {% include "_receive.html" %}
 {% endblock %}
 
