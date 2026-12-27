@@ -269,6 +269,7 @@ function render(){
       <div class="meta ${p.status==='none' && p.paid && p.left <= 2 ? 'text-warn' : (p.status==='none' ? 'text-dim' : '')}">
         ${left}
         ${p.unpaid && p.status==='present' ? `<span class="tag">${_esc(I18N.unpaid)}</span>` : ''}
+        ${p.away && p.status==='none' ? `<span class="tag tag-warn">${_esc({{ t('aw_tag')|tojson }})}</span>` : ''}
         ${p.pending ? `<span class="tag ${p.status==='none' ? 'tag-warn' : ''}">${_esc(I18N.newBadge)}</span>` : ''}
       </div>
       ${p.status !== 'none' ? `<span class="mk ${justMarked === p.id ? 'stamp' : ''}">${SVG[p.status]}</span>` : ''}`;

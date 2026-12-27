@@ -45,7 +45,7 @@ for leak in ("SECRET-NOTE", "PAY-NOTE", "Zaid", "scrypt", "/api/assistant", "079
     assert leak not in html, leak
 
 # a player reaches nothing but the portal, on every route of the app
-allowed = {"/portal", "/portal/password", "/portal/push", "/sw.js", "/login", "/logout", "/lang/<code>"}
+allowed = {"/portal", "/portal/password", "/portal/push", "/portal/away", "/sw.js", "/login", "/logout", "/lang/<code>"}
 for r in appmod.app.url_map.iter_rules():
     if r.rule in allowed or r.endpoint == "static" or r.rule.startswith("/lang"):
         continue

@@ -266,6 +266,8 @@ def _migrate(con):
     con.execute("""CREATE TABLE IF NOT EXISTS push_subs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL REFERENCES players(id), endpoint TEXT NOT NULL,
         p256dh TEXT NOT NULL, auth TEXT NOT NULL, lang TEXT DEFAULT 'en', UNIQUE(player_id, endpoint))""")
+    # players who said they can't come to an announced session
+    con.execute("CREATE TABLE IF NOT EXISTS session_away (session_id INTEGER, player_id INTEGER, PRIMARY KEY (session_id, player_id))")
     # the group a player was in until a date, so moving them never rewrites old sessions
     con.execute("""CREATE TABLE IF NOT EXISTS player_groups (
         player_id INTEGER NOT NULL, group_id INTEGER, until TEXT NOT NULL)""")
@@ -773,7 +775,7 @@ def delete_player(con, player_id):
     con.execute("DELETE FROM attendance WHERE player_id=?", (player_id,))
     con.execute("DELETE FROM payments WHERE player_id=?", (player_id,))
     con.execute("DELETE FROM subscriptions WHERE player_id=?", (player_id,))
-    for table in ("player_freezes", "player_groups", "push_subs"):
+    for table in ("player_freezes", "player_groups", "push_subs", "session_away"):
         con.execute(f"DELETE FROM {table} WHERE player_id=?", (player_id,))
     con.execute("DELETE FROM players WHERE id=?", (player_id,))
     con.commit()
@@ -941,6 +943,8 @@ def save_real_session(con, sid, on, time_, place, groups, price=0, hours=0):
         old = con.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
         if not old:
             return None
+        if (old["date"], old["time"]) != (on, time_):       # a new time needs a new answer
+            con.execute("DELETE FROM session_away WHERE session_id=?", (sid,))
         con.execute("UPDATE sessions SET date=?, time=?, place=?, groups=?, auto=0, cancelled=0 WHERE id=?",
                     (on, time_, place, text, sid))
     else:
@@ -1078,7 +1082,8 @@ def suggest_group(con, birth_date, gender):
 
 def attendance_rate(con, player_id):
     """Present / (present + absent) over a player's whole history. Excused is ignored.
-    Returns {rate, present, absent, excused, total, streak}."""
+    Returns {rate, present, absent, excused, total, streak, best, month}; best = longest
+    run ever, month = this month's rate."""
     rows = con.execute(
         "SELECT status, session_date FROM attendance WHERE player_id=? ORDER BY session_date DESC",
         (player_id,)).fetchall()
@@ -1096,7 +1101,13 @@ def attendance_rate(con, player_id):
             continue
         else:
             break
-    return {"rate": rate, "present": present, "absent": absent, "excused": excused,
+    best = run = 0
+    for r in rows:
+        run = run + 1 if r["status"] == "present" else run if r["status"] == "excused" else 0
+        best = max(best, run)
+    now = [r["status"] for r in rows if r["session_date"][:7] == today_str()[:7] and r["status"] in ("present", "absent")]
+    return {"best": best, "month": round(now.count("present") * 100 / len(now)) if now else None,
+            "rate": rate, "present": present, "absent": absent, "excused": excused,
             "total": present + absent + excused, "streak": streak}
 
 

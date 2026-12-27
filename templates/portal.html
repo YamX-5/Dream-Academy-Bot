@@ -18,8 +18,11 @@
     <div class="rows">
       {% for s in announced %}
       <div class="row"><span class="pt-ic" style="--tc:var(--acc-text)">{{ icon('calendar','w-[18px] h-[18px]') }}</span>
-        <div class="flex-1 min-w-0"><div class="font-semibold {{ 'text-[19px]' if loop.first else 'text-[15.5px]' }}">{{ day_word(s.date, lang)|capitalize }}{% if s.time %} · <span class="num">{{ clock(s.time) }}</span>{% endif %}</div>
-          {% if s.place %}<div class="sub mt-0.5">{{ s.place }}</div>{% endif %}</div></div>
+        <div class="flex-1 min-w-0"><div class="font-semibold text-[15.5px]">{{ day_word(s.date, lang)|capitalize }}{% if s.time %} · <span class="num whitespace-nowrap">{{ clock(s.time) }}</span>{% endif %}</div>
+          {% if s.place %}<div class="sub mt-0.5">{{ s.place }}</div>{% endif %}
+          {% if s.id in away %}<div class="sub mt-0.5 text-warn">{{ t('aw_told') }}</div>{% endif %}</div>
+        <form method="post" action="/portal/away" class="shrink-0"><input type="hidden" name="session" value="{{ s.id }}">
+          <button name="away" value="{{ 0 if s.id in away else 1 }}" class="btn btn-line btn-sm">{{ t('aw_back') if s.id in away else t('aw_cant') }}</button></form></div>
       {% endfor %}
     </div>
   </section>
@@ -30,7 +33,7 @@
     <div class="row"><span class="pt-ic" style="--tc:var(--acc-text)">{{ icon('message','w-[18px] h-[18px]') }}</span>
       <div class="flex-1 min-w-0"><div class="font-semibold">{{ t('ps_ask') }}</div><div class="sub mt-0.5" id="pushText">{{ t('ps_why') }}</div></div></div>
     <div class="px-[18px] pb-[18px]"><button type="button" id="pushOn" class="btn btn-ink btn-block">{{ t('ps_on') }}</button>
-      <button type="button" id="pushInstall" class="btn btn-ink btn-block" data-install hidden>{{ t('in_title') }}</button></div>
+      <div id="pushInstall" hidden><button type="button" class="btn btn-ink btn-block" data-install>{{ t('in_title') }}</button></div></div>
   </section>
   {% endif %}
 
@@ -54,6 +57,8 @@
     </div>
     {% endif %}
   </section>
+
+  {% if renew %}<a class="btn btn-ink btn-block" href="{{ renew }}" target="_blank" rel="noopener">{{ icon('whatsapp','w-5 h-5') }}{{ t('rn_want') }}</a>{% endif %}
 
   <section class="sheet">
     <div class="sheet-hd"><h2 class="h-sec">{{ t('pt_news') }}</h2></div>
@@ -87,10 +92,11 @@
   {% endif %}
 
   <section class="sheet">
-    <div class="sheet-hd"><h2 class="h-sec">{{ t('pt_attendance') }}</h2></div>
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('pt_attendance') }}</h2>
+      {% if att %}<span class="meta num">{{ t('pt_came') }} {{ stats.present }} · {{ t('pt_missed') }} {{ stats.absent }}</span>{% endif %}</div>
     {% if att %}
     <div class="ledger" style="--cols:3">
-      {% for k, v in [('pt_came', stats.present), ('pt_missed', stats.absent), ('pt_streak', stats.streak)] %}
+      {% for k, v in [('pt_month', '-' if stats.month is none else stats.month ~ '%'), ('pt_streak', stats.streak), ('pt_best', stats.best)] %}
       <div><div class="k">{{ t(k) }}</div><div class="v mid num">{{ v }}</div></div>
       {% endfor %}
     </div>

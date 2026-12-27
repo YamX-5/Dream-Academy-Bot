@@ -11,11 +11,13 @@
     </div>
     <span class="end">
       {% if s.cancelled %}<span class="tag tag-bad">{{ t('ss_cancelled') }}</span>
+      {% elif s.away and ahead %}<span class="tag tag-warn"><span class="num">{{ s.away|length }}</span> {{ t('aw_tag') }}</span>
       {% elif s.present %}<span class="tag tag-ok"><span class="num">{{ s.present }}</span> {{ t('ss_came') }}</span>{% endif %}
       {% if s.rent %}<span class="sub num">{{ money(s.rent) }} JD</span>{% endif %}
       {% if not s.cancelled %}<span class="text-faint">{{ icon('edit','w-4 h-4') }}</span>{% endif %}
     </span>
   </summary>
+  {% if s.away and not s.cancelled %}<div class="px-4 pb-3 sub">{{ t('aw_who') }} {% for n in s.away %}<bdi>{{ n }}</bdi>{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
   {% if not s.cancelled %}
   <div class="px-4 pb-4 pt-1 flex flex-wrap gap-2">
     {% if ahead and can_push %}<button type="button" class="btn btn-ink btn-sm" onclick="tell({{ s.id }}, 'remind', this)">{{ icon('send','w-4 h-4') }}{{ t('ss_remind') }}</button>{% endif %}

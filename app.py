@@ -58,7 +58,7 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.json.ensure_ascii = False
 
 # bump this string whenever the UI changes so you can confirm a fresh load
-BUILD = "v16.0 · 2026-12-28"
+BUILD = "v16.1 · 2026-12-28"
 # changes whenever a stylesheet or font does, so phones can keep them for good
 ASSET_V = int(max(e.stat().st_mtime for e in os.scandir(os.path.join(BASE_DIR, "static"))))
 
@@ -715,14 +715,34 @@ def portal(con, p):
         if info["active"] and p["status"] == "active" and not st.get("flex_from") and not announced else []
     if announced:
         info["next_session"] = announced[0]["date"]
+    away = {r["session_id"] for r in con.execute("SELECT session_id FROM session_away WHERE player_id=?", (p["id"],))}
+    # running out, and no next package bought yet
+    renew = None
+    if info["needs_renewal"] and p["status"] == "active" and st.get("academy_phone") and not con.execute(
+            "SELECT 1 FROM subscriptions WHERE player_id=? AND start_date>?", (p["id"], (info["sub"] or {}).get("start_date") or "9999")).fetchone():
+        renew = wa_link(st["academy_phone"], translate(current_lang(), "rn_msg", name=p["full_name"], n=info["left"]))
     balance = db.player_balance(con, p["id"])
     att = con.execute("SELECT session_date, status FROM attendance WHERE player_id=? ORDER BY session_date DESC LIMIT 12",
                       (p["id"],)).fetchall()
     pays = con.execute("SELECT date, amount, method, receipt_no FROM payments WHERE player_id=? ORDER BY date DESC, id DESC LIMIT 12",
                        (p["id"],)).fetchall()
-    return render_template("portal.html", role="player", day_word=day_word, p=p, info=info, upcoming=upcoming, announced=announced, push_key=push.public_key(), balance=balance, att=att, pays=pays,
+    return render_template("portal.html", role="player", day_word=day_word, p=p, info=info, away=away, renew=renew, upcoming=upcoming, announced=announced, push_key=push.public_key(), balance=balance, att=att, pays=pays,
                            stats=db.attendance_rate(con, p["id"]), notices=player_notices(con, p, info, balance, st),
                            academy_wa=jordan_wa_number(st.get("academy_phone")), today=today)
+
+
+@app.route("/portal/away", methods=["POST"])
+@portal_page
+def portal_away(con, p):
+    """The player can't come to a session, or can after all."""
+    sid = request.form.get("session", type=int)
+    if p["status"] == "active" and sid in {s["id"] for s in my_sessions(con, p)}:
+        if request.form.get("away") == "1":
+            con.execute("INSERT OR IGNORE INTO session_away VALUES (?,?)", (sid, p["id"]))
+        else:
+            con.execute("DELETE FROM session_away WHERE session_id=? AND player_id=?", (sid, p["id"]))
+        con.commit()
+    return redirect(url_for("portal"))
 
 
 def push_contact():
@@ -1010,11 +1030,15 @@ def sessions_page():
              for g in con.execute("SELECT * FROM groups")}
     here = {(r["d"], r["g"]): r["n"] for r in con.execute(
         "SELECT session_date d, group_id g, COUNT(*) n FROM attendance WHERE status='present' GROUP BY d, g")}
+    away = {}
+    for r in con.execute("SELECT a.session_id, p.full_name FROM session_away a JOIN players p ON p.id=a.player_id "
+                         "WHERE p.status='active' ORDER BY p.full_name"):
+        away.setdefault(r["session_id"], []).append(r["full_name"])
     rows = []
     for r in con.execute("SELECT s.*, e.amount rent, e.qty, e.unit_price FROM sessions s LEFT JOIN expenses e ON e.session_id=s.id "
                          "ORDER BY s.date DESC, s.time DESC LIMIT 80").fetchall():
         ids = db._ids(r["groups"])
-        rows.append(dict(r, ids=ids, names=[names[g] for g in ids if g in names],
+        rows.append(dict(r, ids=ids, away=away.get(r["id"], []), names=[names[g] for g in ids if g in names],
                          present=sum(n for (d, g), n in here.items() if d == r["date"] and (not ids or g in ids))))
     phones = con.execute("SELECT COUNT(DISTINCT s.player_id) n FROM push_subs s JOIN players p ON p.id=s.player_id WHERE p.status='active'").fetchone()["n"]
     active = con.execute("SELECT COUNT(*) n FROM players WHERE status='active'").fetchone()["n"]
@@ -1161,6 +1185,8 @@ def api_attendance_list():
         (gid,)).fetchall()
     marks = {r["player_id"]: r for r in con.execute(
         "SELECT * FROM attendance WHERE session_date=? AND group_id=?", (sdate, gid)).fetchall()}
+    away = {r["player_id"] for r in con.execute("SELECT a.player_id FROM session_away a JOIN sessions s ON s.id=a.session_id "
+                                                "WHERE s.date=? AND s.cancelled=0", (sdate,))}
     out, frozen = [], []
     for p in players:
         m = marks.get(p["id"])
@@ -1175,7 +1201,7 @@ def api_attendance_list():
             "left": info["left"], "paid": info["active"],
             "total": (info["sub"] or {}).get("sessions_total") or 0 if info["active"] else 0,
             "unpaid": bool(m and m["unpaid"]),
-            "pending": p["status"] == "pending",
+            "pending": p["status"] == "pending", "away": p["id"] in away,
         })
     con.close()
     return jsonify({"players": out, "frozen": frozen, "date": sdate,

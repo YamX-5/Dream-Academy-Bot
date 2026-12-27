@@ -31,6 +31,9 @@ EN = {
     "ps_today": "today", "ps_tomorrow": "tomorrow",
     "ps_new": "Training {day} at {at}", "ps_changed": "Training changed: {day} at {at}", "ps_cancelled": "Cancelled: training {day} at {at}",
     "ps_cancelled_body": "We will tell you about the next one.", "pt_n_cancelled": "Training is cancelled {when}",
+    "aw_cant": "I can't come", "aw_back": "I can come", "aw_told": "The academy knows you can't come.", "aw_tag": "can't come", "aw_who": "Can't come:",
+    "rn_want": "I want to renew", "rn_msg": "Hi, this is {name}. I want to renew my package, I have {n} sessions left.",
+    "pt_month": "This month", "pt_best": "Best streak",
 }
 
 AR = {
@@ -63,4 +66,7 @@ AR = {
     "ps_today": "اليوم", "ps_tomorrow": "بكرا",
     "ps_new": "تمرين {day} الساعة {at}", "ps_changed": "تغيّر التمرين: {day} الساعة {at}", "ps_cancelled": "انلغى تمرين {day} الساعة {at}",
     "ps_cancelled_body": "رح نخبرك عن الحصة الجاي.", "pt_n_cancelled": "انلغى التمرين {when}",
+    "aw_cant": "ما بقدر آجي", "aw_back": "بقدر آجي", "aw_told": "الأكاديمية عرفت إنك مش جاي.", "aw_tag": "مش جاي", "aw_who": "مش جايين:",
+    "rn_want": "بدي أجدد", "rn_msg": "مرحبا، أنا {name}. بدي أجدد اشتراكي، ضايل {n} حصص.",
+    "pt_month": "هالشهر", "pt_best": "أحسن سلسلة",
 }

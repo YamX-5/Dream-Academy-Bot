@@ -129,6 +129,38 @@ for pid, end in ((a, fcm + "shared"), (b, fcm + "shared"), (a, fcm + "dead")):
 for bad in (sub("https://evil.example/x"), sub("http://127.0.0.1/"), {"endpoint": fcm}, [], sub(5)):
     assert c.post("/portal/push", json=bad).status_code == 400, bad
 page = c.get("/portal").data.decode(); assert "pushCard" in page and "Hall" in page
+# "I can't come": own upcoming sessions only, undoable, cleared when the time changes
+hall = con.execute("SELECT id FROM sessions WHERE place='Hall'").fetchone()["id"]
+other = db.save_real_session(con, None, day(3), "18:00", "", [g2]); past = db.save_real_session(con, None, day(-12), "18:00", "", [])
+who = lambda s: [r["player_id"] for r in con.execute("SELECT player_id FROM session_away WHERE session_id=?", (s,))]
+for s in (hall, hall, other, past, 999, "x"):
+    c.post("/portal/away", data={"session": s, "away": "1"})
+assert who(hall) == [a] and not who(other) and not who(past), "answered for a session that is not theirs"
+c.post("/portal/away", data={"session": hall, "away": "0"}); assert not who(hall)
+c.post("/portal/away", data={"session": hall, "away": "1"})
+db.save_real_session(con, hall, day(1), "19:30", "Hall", [], 6, 2); assert who(hall) == [a]
+db.save_real_session(con, hall, day(1), "20:30", "Hall", [], 6, 2); assert not who(hall)
+db.save_real_session(con, hall, day(1), "19:30", "Hall", [], 6, 2)
+c.post("/portal/away", data={"session": hall, "away": "1"})
+db.cancel_real_session(con, other); db.cancel_real_session(con, past)
+
+# "I want to renew": only when nearly finished and nothing bought yet
+st = db.get_settings(); st["academy_phone"] = "0790000000"; db.save_settings(st)
+shown = lambda: "I want to renew" in c.get("/portal").data.decode()
+assert not shown()
+con.execute("UPDATE subscriptions SET sessions_total=5 WHERE player_id=?", (a,)); con.commit(); assert shown()
+nxt = db.create_subscription(con, a, day(50), price=12, sessions_total=12, amount=0)[0]; assert not shown()
+db.delete_subscription(con, nxt); con.execute("UPDATE subscriptions SET sessions_total=12 WHERE player_id=?", (a,)); con.commit()
+
+# best streak and this month's rate
+x = player("Streak", g1)
+for n, s in enumerate(["present", "present", "present", "absent", "present", "excused", "present"]):
+    con.execute("INSERT INTO attendance (player_id, session_date, group_id, status) VALUES (?,?,?,?)", (x, f"2020-01-{n + 1:02d}", g1, s))
+r = db.attendance_rate(con, x); assert (r["best"], r["streak"], r["month"]) == (3, 2, None), r
+con.execute("INSERT INTO attendance (player_id, session_date, group_id, status) VALUES (?,?,?,'absent')", (x, day(0), g1)); con.commit()
+assert db.attendance_rate(con, x)["month"] == 0
+db.delete_player(con, x)
+
 assert c.get("/sessions").status_code == 302 and c.post("/api/sessions/1/notify", json={"kind": "new"}).status_code == 403
 assert c.post("/sessions/save", data=form).status_code == 302 and c.get("/sessions/switch").status_code == 302
 got = []
@@ -142,6 +174,8 @@ assert c.post(f"/api/sessions/{tomorrow}/notify", json={"kind": "cancelled"}).st
 role("coach"); assert c.post("/sessions/save", data=form, headers={"Cf-Ray": "x"}).status_code in (302, 403)
 
 role("admin")
+assert "can&#39;t come" in c.get("/sessions").data.decode()
+assert [p["name"] for p in c.get(f"/api/attendance?group={g1}&date={day(1)}").get_json()["players"] if p["away"]] == ["A"]
 for u in ("/dashboard", "/sessions", "/sessions/switch", "/attendance", "/players", f"/players/{a}", "/finance", "/analytics", "/settings", "/sw.js"):
     assert c.get(u).status_code in (200, 302), u
 c.post("/expenses/copy", data={"from_month": day(1)[:7], "to_month": "2031-01"})
