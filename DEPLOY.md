@@ -113,3 +113,15 @@ Dream Academy one (copy its name exactly, capitals count; it is the *Source code
 the Web tab) and run `git pull`, then **Reload** on the Web tab. If `git pull` says "not a
 git repository", the app was uploaded as files rather than cloned. The sidebar footer shows
 the build date, so you can check the new version is live.
+
+## Part 5 - Player portal and zeroing the money
+
+- Every player has a private, view-only page: sessions left, last session, each session date
+  with came / missed, past packages and payments. **Players, Portal links** lists them all with
+  Copy and WhatsApp; the same buttons are on each player's card. "Make a new link" there stops
+  the old one. Whoever has a link can open that one player's page, nothing else.
+- `python3 zero_money.py` (Bash console, in the app folder) sets every money figure to zero
+  after saving `backups/academy-<date>-<time>-pre-zero-money.db`. Players, packages and
+  attendance stay.
+- Logins are signed with `secret.key`, made automatically next to `app.py`. Never commit or
+  share it. Deleting it only signs everyone out.

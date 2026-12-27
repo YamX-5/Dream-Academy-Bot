@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -212,6 +213,9 @@ def _migrate(con):
     cols = {r["name"] for r in con.execute("PRAGMA table_info(players)").fetchall()}
     if "added_by" not in cols:
         con.execute("ALTER TABLE players ADD COLUMN added_by TEXT DEFAULT ''")
+    if "portal_key" not in cols:
+        con.execute("ALTER TABLE players ADD COLUMN portal_key TEXT")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_players_portal_key ON players(portal_key)")
     acols = {r["name"] for r in con.execute("PRAGMA table_info(attendance)").fetchall()}
     if "trial" not in acols:
         con.execute("ALTER TABLE attendance ADD COLUMN trial INTEGER DEFAULT 0")
@@ -1127,6 +1131,22 @@ def add_pending_player(con, full_name, group_id, guardian_phone="", gender="M",
     )
     con.commit()
     return cur.lastrowid
+
+
+# ---------- player portal links ----------
+
+def portal_key(con, player_id, renew=False):
+    """The random key in a player's private portal link, made on first use.
+    renew=True replaces it, so the old link stops working."""
+    row = con.execute("SELECT portal_key FROM players WHERE id=?", (player_id,)).fetchone()
+    if row is None:
+        return None
+    if row["portal_key"] and not renew:
+        return row["portal_key"]
+    key = secrets.token_urlsafe(16)
+    con.execute("UPDATE players SET portal_key=? WHERE id=?", (key, player_id))
+    con.commit()
+    return key
 
 
 # ---------- fresh start: reset money + start new packages ----------

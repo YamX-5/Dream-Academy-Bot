@@ -1,5 +1,6 @@
 # runtime data — never commit the live database or backups
 academy.db
+secret.key
 backups/
 exports/
 

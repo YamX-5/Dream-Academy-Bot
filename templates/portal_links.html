@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ t('po_all') }}{% endblock %}
+{% block content %}
+<div class="stack">
+  <div><h1 class="h-page">{{ t('po_all') }}</h1><div class="sub mt-1">{{ t('po_all_hint') }}</div></div>
+  <section class="sheet"><div class="rows">
+    {% for r in rows %}
+    <div class="row stack-sm">
+      <a class="font-bold min-w-0" href="/players/{{ r.id }}#portal">{{ r.name }}</a>
+      <span class="end">
+        <a class="btn btn-line btn-sm" href="{{ r.url }}" target="_blank" rel="noopener">{{ t('po_open') }}</a>
+        <button class="btn btn-line btn-sm" type="button" data-copy="{{ r.url }}">{{ t('po_copy') }}</button>
+        {% if r.wa %}<a class="btn btn-wa btn-sm" href="{{ r.wa }}" target="_blank" rel="noopener">{{ icon('whatsapp','w-4 h-4') }}{{ t('whatsapp') }}</a>
+        {% else %}<span class="sub">{{ t('no_number') }}</span>{% endif %}
+      </span>
+    </div>
+    {% else %}<div class="empty">{{ t('po_none') }}</div>{% endfor %}
+  </div></section>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(b.dataset.copy); toast({{ t('po_copied')|tojson }}); }
+  catch (e) { prompt('', b.dataset.copy); }
+}));
+</script>{% endblock %}

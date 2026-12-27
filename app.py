@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import secrets
 import subprocess
 import threading
 import urllib.parse
@@ -20,6 +21,7 @@ from flask import (Flask, abort, jsonify, redirect, render_template, request,
 
 import database as db
 import excel_io
+import portal
 import assistant as ai
 from i18n import translate
 
@@ -35,11 +37,29 @@ if os.name != "nt":
         _time.tzset()
 
 app = Flask(__name__)
-app.secret_key = "dream-academy-local-secret-key-2026"
+
+
+def _load_secret_key():
+    """The key that signs logins. Kept in a file next to the app, never in the code:
+    the code is public, and whoever knows this key can sign in as admin."""
+    path = os.path.join(BASE_DIR, "secret.key")
+    if not os.path.exists(path):
+        tmp = f"{path}.{os.getpid()}"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(secrets.token_hex(32))
+        if os.path.exists(path):        # another worker got here first
+            os.remove(tmp)
+        else:
+            os.replace(tmp, path)
+    with open(path) as f:
+        return f.read().strip()
+
+
+app.secret_key = _load_secret_key()
 app.json.ensure_ascii = False
 
 # bump this string whenever the UI changes so you can confirm a fresh load
-BUILD = "v14 · 2026-12-10"
+BUILD = "v15 · 2026-12-27"
 
 
 @app.after_request
@@ -515,11 +535,79 @@ def player_card(pid):
             suggested_start = nxt
         elif (date.today() - date.fromisoformat(nxt)).days <= 35:
             suggested_start = nxt
+    link = portal_url(db.portal_key(con, pid)) if p["status"] != "pending" else None
     con.close()
-    return render_template("player_card.html", p=p, info=info, subs=subs, pays=pays, att=att,
+    return render_template("player_card.html", portal=link, portal_wa=portal_wa(p, link) if link else None, p=p, info=info, subs=subs, pays=pays, att=att,
                            att_stats=att_stats, wa=wa, settings=st, prev_expiry=prev_expiry,
                            suggested_start=suggested_start, balance=balance, freezes=freezes,
                            trial_date=trial_date, today=date.today().isoformat())
+
+
+# ---------------- player portal ----------------
+
+def portal_url(key):
+    """Full link to a player's page. The hosted site is always https."""
+    if is_local_request():
+        return (PUBLIC_URL["url"] or request.host_url.rstrip("/")) + f"/p/{key}"
+    return f"https://{request.host}/p/{key}"
+
+
+def portal_wa(p, link):
+    phone = p["phone"] or p["guardian_phone"]       # the page is for the player
+    if not phone:
+        return None
+    return wa_link(phone, f"مرحبا {p['full_name']}، هاي صفحتك الخاصة في أكاديمية Dream Academy. "
+                          f"فيها حصصك الضايلة وموعد التجديد وسجل الحضور والدفعات:\n{link}")
+
+
+@app.route("/p/<key>")
+def portal_page(key):
+    """Public, read-only: whoever holds the private link sees that one player."""
+    con = db.get_db()
+    p = con.execute(
+        "SELECT p.id, p.full_name, p.status, p.frozen_at, g.name_en, g.name_ar FROM players p "
+        "LEFT JOIN groups g ON g.id=p.group_id WHERE p.portal_key=? AND p.status!='pending'", (key,)).fetchone()
+    if not p:
+        con.close()
+        abort(404)
+    lang = request.args.get("lang")
+    lang = lang if lang in ("en", "ar") else "ar"       # most players read Arabic first
+    v = portal.view(con, p)
+    con.close()
+    names = (p["name_ar"], p["name_en"]) if lang == "ar" else (p["name_en"], p["name_ar"])
+    since = next((f["start_date"] for f in v["freezes"] if not f["end_date"]), None) or p["frozen_at"]
+    resp = app.make_response(render_template(
+        "portal.html", v=v, lang=lang, dir="rtl" if lang == "ar" else "ltr",
+        p={"full_name": p["full_name"], "status": p["status"], "group_name": names[0] or names[1]},
+        t=lambda k, **kw: translate(lang, k, **kw), today=date.today().isoformat(), frozen_since=since,
+        day=lambda iso: DAY_AR[date.fromisoformat(iso).strftime("%A")] if lang == "ar"
+        else date.fromisoformat(iso).strftime("%a")))
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
+
+@app.route("/portal-links")
+@require_role("admin")
+def portal_links():
+    con = db.get_db()
+    rows = []
+    for p in con.execute("SELECT * FROM players WHERE status IN ('active','frozen') ORDER BY full_name").fetchall():
+        link = portal_url(db.portal_key(con, p["id"]))
+        rows.append({"id": p["id"], "name": p["full_name"], "url": link, "wa": portal_wa(p, link)})
+    con.close()
+    return render_template("portal_links.html", rows=rows)
+
+
+@app.route("/players/<int:pid>/portal/new", methods=["POST"])
+@require_role("admin")
+def portal_new_link(pid):
+    con = db.get_db()
+    key = db.portal_key(con, pid, renew=True)
+    con.close()
+    if not key:
+        abort(404)
+    return redirect(url_for("player_card", pid=pid) + "#portal")
 
 
 @app.route("/api/players/<int:pid>/renew", methods=["POST"])
