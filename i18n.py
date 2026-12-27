@@ -360,12 +360,12 @@ T = {
 
 
 def _load_extra():
-    """Merge newer string tables (i18n_v14*.py, each defining EN and AR dicts)."""
+    """Merge newer string tables (i18n_v1*.py, each defining EN and AR dicts)."""
     import glob
     import importlib
     import os
     here = os.path.dirname(os.path.abspath(__file__))
-    for path in sorted(glob.glob(os.path.join(here, "i18n_v14*.py"))):
+    for path in sorted(glob.glob(os.path.join(here, "i18n_v1*.py"))):
         mod = importlib.import_module(os.path.splitext(os.path.basename(path))[0])
         T["en"].update(getattr(mod, "EN", {}))
         T["ar"].update(getattr(mod, "AR", {}))

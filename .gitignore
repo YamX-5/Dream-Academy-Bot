@@ -18,3 +18,6 @@ config.yml
 
 # design review captures (local only)
 .impeccable/review/
+
+# login signing key, generated on each machine, never share it
+secret.key

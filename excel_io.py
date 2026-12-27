@@ -96,11 +96,11 @@ def export_all(con):
            [(r[0], r[1], r[2], r[3], "نعم" if r[4] else "لا") for r in coaches])
 
     month = date.today().strftime("%Y-%m")
-    revenue = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date LIKE ?",
+    revenue = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?",
                           (month + "%",)).fetchone()["s"]
     try:
-        other_exp = con.execute("SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE date LIKE ?",
-                                (month + "%",)).fetchone()["s"]
+        import database as db
+        other_exp = db.month_expense_total(con, month)   # same figure as the Finance page
     except Exception:
         other_exp = 0
     kpis = [

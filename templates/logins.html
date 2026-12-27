@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_ui.html" import initials %}
+{% block title %}{{ t('lg_title') }}{% endblock %}
+{% block content %}
+<div class="stack max-w-[820px]">
+  <div><h1 class="h-page">{{ t('lg_title') }}</h1><p class="sub mt-1">{{ t('lg_sub') }}</p></div>
+  <section class="sheet"><div class="row">
+    <div class="flex-1 min-w-0"><div class="label">{{ t('lg_link') }}</div><div class="num text-accent truncate" id="portalUrl">{{ url }}</div></div>
+    <button type="button" class="btn btn-line btn-sm" onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('portalUrl').textContent).then(() => toast({{ t('c_link_copied')|tojson|forceescape }}))">{{ t('c_copy_link') }}</button>
+  </div></section>
+  <section class="sheet"><div class="rows">
+    {% for r in rows %}
+    <div class="row">
+      <a href="/players/{{ r.id }}#login" class="flex items-center gap-3 flex-1 min-w-0">{{ initials(r.full_name) }}
+        <span class="min-w-0"><span class="block font-semibold truncate">{{ r.full_name }}</span><span class="block sub truncate"><bdi>{{ r.username }}</bdi></span></span></a>
+      <div class="end"><span class="tag {{ 'tag-ok' if r.pw_hash else 'tag-mute' }}">{{ t('lg_changed') if r.pw_hash else t('lg_default') }}</span>
+        {% if r.wa %}<a href="{{ r.wa }}" target="_blank" rel="noopener" class="btn btn-wa btn-sm btn-icon" title="{{ t('lg_send') }}" aria-label="{{ t('lg_send') }}">{{ icon('whatsapp','w-4 h-4') }}</a>{% endif %}</div>
+    </div>
+    {% else %}<div class="empty">{{ t('lg_none') }}</div>{% endfor %}
+  </div></section>
+</div>
+{% endblock %}

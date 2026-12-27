@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_logo.html" import logo %}
+{% from "_ui.html" import sessions, money, dmon %}
+{% block title %}{{ t('pt_left') }}{% endblock %}
+{% set frozen = p.status == 'frozen' %}
+{% set sub = info.sub %}
+{% block content %}
+<div class="stack max-w-[560px] mx-auto">
+  <div>
+    <h1 class="h-page">{{ t('pt_hi', n=p.full_name.split()[0]) }}</h1>
+    {% if p.name_en or p.name_ar %}<div class="sub mt-1">{{ (p.name_ar if lang == 'ar' else p.name_en) or p.name_ar }}{% if p.time_slot %} · <span class="num">{{ p.time_slot }}</span>{% endif %}</div>{% endif %}
+  </div>
+
+  <!-- the one number they came for -->
+  <section class="member !p-0" aria-label="{{ t('pt_left') }}">
+    <div class="flex flex-col items-center text-center px-5 pt-8 pb-7">
+      <div class="relative">
+        {{ sessions(info.left, sub.sessions_total if sub else 12, warn=info.needs_renewal, dead=not info.active, size='xl', go=True) }}
+      </div>
+      <div class="mt-4 text-[19px] font-semibold">{{ t('pt_left_one') if info.left == 1 else t('pt_left') }}</div>
+      <div class="sub num mt-1">
+        {%- if not info.active %}{{ t('pt_no_package') }}
+        {%- else %}{{ t('pt_of', n=sub.sessions_total) }}{% if frozen %} · {{ t('pt_paused') }}{% endif %}{% endif -%}
+      </div>
+    </div>
+    {% if sub %}
+    <div class="ledger pt-ledger" style="--cols:{{ 3 if info.next_session else 2 }}">
+      <div><div class="label">{{ t('pt_starts_on') if info.upcoming else t('pt_started') }}</div><div class="pt-v">{{ dmon(sub.start_date, lang) }}</div></div>
+      <div><div class="label">{{ t('pt_ends') if info.active else t('pt_ended') }}</div><div class="pt-v">{{ dmon(sub.expiry_date, lang) }}</div></div>
+      {% if info.next_session %}<div><div class="label">{{ t('pt_next') }}</div><div class="pt-v" data-day="{{ info.next_session }}">{{ dmon(info.next_session, lang) }}</div></div>{% endif %}
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('pt_news') }}</h2></div>
+    <div class="rows" id="news">
+      {% for n in notices %}
+      <div class="row" data-key="{{ n.key }}">
+        <span class="pt-ic" style="--tc:var(--{{ {'acc': 'acc-text'}.get(n.tone, n.tone) }})">{{ icon({'ok': 'check', 'acc': 'calendar'}.get(n.tone, 'alert'), 'w-[18px] h-[18px]') }}</span>
+        <div class="flex-1 min-w-0">
+          <div class="text-[15.5px] leading-snug">{{ n.text }}</div>
+          {% if n.date %}<div class="sub mt-0.5">{{ dmon(n.date, lang) }}</div>{% endif %}
+        </div>
+        <span class="tag tag-acc" data-new hidden>{{ t('pt_new_badge') }}</span>
+      </div>
+      {% else %}<div class="empty">{{ t('pt_no_news') }}</div>{% endfor %}
+    </div>
+  </section>
+
+  {% if upcoming %}
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('pt_upcoming') }}</h2></div>
+    <div class="chips px-[18px] pb-[18px] pt-1" tabindex="0" role="group" aria-label="{{ t('pt_upcoming') }}">
+      {% for d in upcoming %}
+      <div class="pt-day {{ 'on' if loop.first }}">
+        <span class="wd" data-wd="{{ d }}">&nbsp;</span>
+        <b class="num">{{ d[8:10]|int }}</b>
+        <span class="wd">{{ dmon(d, lang).split(' ', 1)[1] }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('pt_attendance') }}</h2></div>
+    {% if att %}
+    <div class="ledger" style="--cols:3">
+      {% for k, v in [('pt_came', stats.present), ('pt_missed', stats.absent), ('pt_streak', stats.streak)] %}
+      <div><div class="k">{{ t(k) }}</div><div class="v mid num">{{ v }}</div></div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <div class="rows {{ 'ledger-rule' if att }}">
+      {% for a in att %}
+      <div class="row" style="min-height:48px"><span class="flex-1">{{ dmon(a.session_date, lang) }}</span>
+        <span class="tag tag-{{ {'present': 'ok', 'absent': 'bad'}.get(a.status, 'mute') }}">{{ t('att_' ~ a.status) }}</span></div>
+      {% else %}<div class="empty">{{ t('pt_no_att') }}</div>{% endfor %}
+    </div>
+  </section>
+
+  <section class="sheet">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('pt_payments') }}</h2>
+      {% if balance > 0 %}<span class="meta"><span class="tag tag-warn">{{ t('pt_balance') }} <span class="num">{{ money(balance) }} JD</span></span></span>{% endif %}</div>
+    <div class="rows">
+      {% for y in pays %}
+      <div class="row"><div class="flex-1 min-w-0"><div>{{ dmon(y.date, lang) }}</div>
+          <div class="sub">{{ t(y.method) if y.method in ['cash', 'cliq', 'other'] else y.method }}{% if y.receipt_no %} · <span class="num">{{ y.receipt_no }}</span>{% endif %}</div></div>
+        <span class="num font-semibold">{{ money(y.amount) }} JD</span></div>
+      {% else %}<div class="empty">{{ t('pt_no_pay') }}</div>{% endfor %}
+    </div>
+  </section>
+
+  <section class="sheet"><div class="rows">
+    {% if academy_wa %}<a class="row" href="https://wa.me/{{ academy_wa }}" target="_blank" rel="noopener">{{ icon('whatsapp','w-5 h-5') }}{{ t('pt_contact') }}</a>{% endif %}
+    <a class="row" href="/portal/password">{{ icon('settings','w-5 h-5') }}{{ t('pt_change') }}</a>
+    <a class="row text-bad" href="/logout">{{ icon('logout','w-5 h-5') }}{{ t('pt_logout') }}</a>
+  </div></section>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+document.querySelectorAll('[data-wd]').forEach(e => e.textContent =
+  new Date(e.dataset.wd + 'T12:00:00').toLocaleDateString({{ lang|tojson }} === 'ar' ? 'ar-JO' : 'en-GB', {weekday: 'short'}));
+// a notice is new until this phone has shown it once
+try {
+  const box = 'seen:{{ p.id }}', seen = JSON.parse(localStorage.getItem(box) || '[]'), rows = [...document.querySelectorAll('[data-key]')];
+  rows.forEach(r => r.querySelector('[data-new]').hidden = seen.includes(r.dataset.key));
+  localStorage.setItem(box, JSON.stringify(rows.map(r => r.dataset.key)));
+} catch (e) {}
+</script>{% endblock %}

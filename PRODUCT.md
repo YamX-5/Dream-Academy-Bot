@@ -10,6 +10,7 @@ web
 
 - **Owner (Yaman, admin):** runs Dream Academy, a basketball academy in Mafraq, Jordan. Manages players, groups, subscriptions, payments, coach salaries and costs. Uses the app on phone and laptop about equally.
 - **Coaches:** open the app on their phones at the gym to take attendance (shared coach PIN, attendance-only access). They can quick-add a new player, which waits for owner approval.
+- **Players and parents:** sign in to their own portal on the phone (first name, password 1234 until they choose one). They see only their own sessions left, start and end dates, next sessions, notices, attendance and payments.
 
 ## Product Purpose
 
@@ -33,7 +34,7 @@ Built around how this academy actually bills: a package is 12 sessions for 20 JD
 
 - Flask + Jinja templates + Tailwind via CDN, SQLite, no build step. Schema changes must migrate live data in place (`database._migrate`).
 - Bilingual UI: English default, Arabic with Jordanian dialect, full RTL.
-- Roles: admin (full), coach (attendance only).
+- Roles: admin (full), coach (attendance only), player (own portal only).
 - Currency is JD (Jordanian dinar).
 
 ## Brand Commitments

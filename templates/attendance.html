@@ -4,7 +4,7 @@
 {% block head %}
 <style>
   /* attendance tiles: readable on an outdoor court in daylight */
-  .ptile { position:relative; text-align:start; min-height:84px; padding:12px 12px 11px; border-radius:4px;
+  .ptile { position:relative; text-align:start; min-height:84px; padding:12px 12px 11px; border-radius:20px;
            border:1px solid rgb(var(--rule-strong)); background:rgb(var(--sheet)); color:rgb(var(--ink));
            transition:background .18s, border-color .18s, color .18s, transform .1s; user-select:none; -webkit-user-select:none;
            -webkit-touch-callout:none; touch-action:manipulation; }
@@ -14,8 +14,7 @@
   .ptile .mk { position:absolute; top:10px; inset-inline-end:10px; width:20px; height:20px; display:grid; place-items:center; }
   /* scorer's marks, one ink: present = inked solid, absent = struck out, excused = dashed */
   .ptile.present { background:rgb(var(--ink)); border-color:rgb(var(--ink)); color:rgb(var(--sheet)); }
-  .ptile.present .tally i { border-color:rgb(var(--sheet) / .45); } .ptile.present .tally i.on { background:rgb(var(--sheet)); border-color:rgb(var(--sheet)); }
-  .ptile.present .tally i.nx { border-color:#6EA3EE; }
+  .ptile.present .ses { --col:#6EA3EE; } .ptile.present .ses .tr { stroke:rgb(var(--sheet) / .22); }
   .ptile.present .tag { color:rgb(var(--sheet)); }
   .ptile.absent { border-color:rgb(var(--bad)); border-width:1.5px; }
   .ptile.absent .nm { text-decoration:line-through; text-decoration-thickness:2px; text-decoration-color:rgb(var(--bad)); color:rgb(var(--muted)); }
@@ -26,7 +25,7 @@
   .ptile .left-n { font-variant-numeric:tabular-nums; }
   .stamp { animation:stamp .38s cubic-bezier(.16,1,.3,1) both; }
   @keyframes stamp { from { transform:scale(1.9) rotate(-12deg); opacity:0; } to { transform:none; opacity:1; } }
-  .addtile { min-height:84px; border:1px dashed rgb(var(--rule-strong)); border-radius:4px; color:rgb(var(--acc-text));
+  .addtile { min-height:84px; border:1px dashed rgb(var(--rule-strong)); border-radius:20px; color:rgb(var(--acc-text));
              display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; font-weight:700; font-size:13px; }
   .addtile:hover { border-color:rgb(var(--acc)); background:rgb(var(--sheet)); }
   .coach-tg.on { background:rgb(var(--ink)); border-color:rgb(var(--ink)); color:rgb(var(--sheet)); }
@@ -183,7 +182,7 @@ const TODAY = {{ today|tojson }};
 const SCHEDULE = {{ schedule|tojson }};   // [{from, days:[...]}], oldest first
 const CLOSED = new Set({{ closed|tojson }});
 const I18N = {
-  left: {{ t('left_badge')|tojson }}, leftShort: {{ t('c_left_short')|tojson }}, noSub: {{ t('no_sub_badge')|tojson }}, saveError: {{ t('save_error')|tojson }},
+  left: {{ t('left_badge')|tojson }}, leftWord: {{ t('left_word')|tojson }}, noSub: {{ t('no_sub_badge')|tojson }}, saveError: {{ t('save_error')|tojson }},
   newBadge: {{ t('new_badge')|tojson }}, addPlayer: {{ t('add_player')|tojson }}, addFailed: {{ t('add_failed')|tojson }},
   add: {{ t('add')|tojson }}, adding: {{ t('adding')|tojson }}, today: {{ t('today')|tojson }},
   yesterday: {{ t('yesterday')|tojson }}, tomorrow: {{ t('tomorrow')|tojson }}, notTraining: {{ t('not_training_day')|tojson }},
@@ -259,10 +258,9 @@ function render(){
     card.type = 'button';
     card.className = `ptile ${p.status !== 'none' ? p.status : ''} ${!p.paid ? 'nopkg' : ''}`;
     card.setAttribute('aria-pressed', p.status === 'present' ? 'true' : 'false');
-    const tot = Math.min(p.total || 0, 30), used = Math.max(0, tot - (p.left || 0));
-    const boxes = tot ? `<span class="tally">${Array.from({length: tot}, (_, i) => `<i class="${i < used ? 'on' : (i === used ? 'nx' : '')}"></i>`).join('')}</span>` : '';
+    const ring = `<span class="ses sm ${p.left <= 2 ? 'warn' : ''}" style="--p:${Math.min(100, p.left * 100 / (p.total || 1))}" aria-hidden="true"><svg viewBox="0 0 36 36"><circle class="tr" cx="18" cy="18" r="16"/>${p.left > 0 ? '<circle class="pr" cx="18" cy="18" r="16" pathLength="100"/>' : ''}</svg><b>${p.left}</b></span>`;
     const left = p.paid
-      ? `${boxes}<span class="left-n">${_esc(I18N.leftShort.replace('{n}', p.left))}</span>`
+      ? `${ring}<span class="left-n">${_esc(I18N.leftWord)}</span>`
       : `<span class="tag ${p.status==='none' ? 'tag-bad' : ''}">${_esc(I18N.noSub)}</span>`;
     card.innerHTML = `
       <div class="nm">${_esc(p.name)}</div>

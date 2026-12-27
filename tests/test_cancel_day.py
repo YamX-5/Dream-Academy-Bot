@@ -3,7 +3,8 @@ import os, sys, tempfile
 from datetime import date, timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database as db
-db.DB_PATH = os.path.join(tempfile.mkdtemp(), "t.db")
+tmp = tempfile.mkdtemp()
+db.DB_PATH, db.BACKUP_DIR = os.path.join(tmp, "t.db"), os.path.join(tmp, "backups")   # never the real backups folder
 db.init_db()
 import app as appmod
 

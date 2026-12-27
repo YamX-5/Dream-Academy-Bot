@@ -2,8 +2,11 @@
 """Dream Academy Manager, SQLite layer: schema, seed data, helpers, backups."""
 import json
 import os
+import secrets
 import shutil
 import sqlite3
+import time
+import unicodedata
 from datetime import date, datetime, timedelta
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -164,6 +167,11 @@ CREATE TABLE IF NOT EXISTS player_freezes (
     start_date TEXT NOT NULL,              -- first frozen day
     end_date TEXT                          -- first active day again (NULL = still frozen)
 );
+CREATE TABLE IF NOT EXISTS login_fails (
+    key TEXT PRIMARY KEY,
+    n INTEGER NOT NULL,
+    last REAL NOT NULL
+);
 """
 
 # expenses.recurring values
@@ -195,6 +203,7 @@ def init_db():
     if "salary_tracking_from" not in data:
         data["salary_tracking_from"] = date.today().strftime("%Y-%m")
         con.execute("UPDATE settings SET data=? WHERE id=1", (json.dumps(data, ensure_ascii=False),))
+    ensure_accounts(con)
     con.commit()
     con.close()
 
@@ -221,6 +230,16 @@ def _migrate(con):
             con.execute("ALTER TABLE expenses ADD COLUMN unit_price REAL")
     except Exception:
         pass
+    # settled: 0 = counts now, 1 = before the finance restart (earlier month: still in
+    # that month's history), 2 = before the restart, in the restart month (hidden)
+    for table in ("payments", "expenses", "salary_payouts", "events"):
+        if "settled" not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN settled INTEGER NOT NULL DEFAULT 0")
+    # player logins: pw_hash NULL = still on the default password
+    for col in ("username", "pw_hash", "pw_stamp"):
+        if col not in cols:
+            con.execute(f"ALTER TABLE players ADD COLUMN {col} TEXT")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_players_username ON players(username)")
     # players frozen before freeze periods existed get an open freeze row
     for p in con.execute("SELECT id, frozen_at FROM players WHERE status='frozen' AND frozen_at IS NOT NULL").fetchall():
         has = con.execute("SELECT 1 FROM player_freezes WHERE player_id=? AND end_date IS NULL",
@@ -800,6 +819,51 @@ def coach_month_sessions(con, coach_id, month=None):
         (coach_id, month + "%")).fetchone()["c"]
 
 
+# ----- finance restart: count money from a chosen day without deleting anything -----
+
+def reset_day(settings=None):
+    """The day finance was last restarted from zero, or None."""
+    v = (settings or get_settings()).get("finance_reset")
+    return _d(v) if v else None
+
+
+def can_restart(settings=None):
+    """Only within one month: a single restart date is remembered, so restarting again
+    in a later month would rewrite the history of the first one."""
+    r = reset_day(settings)
+    return not r or r.isoformat()[:7] == today_str()[:7]
+
+
+def restart_finance(con):
+    """This month's figures and the cash box start again at 0. Every record stays:
+    players, packages, balances, receipts and earlier months are untouched."""
+    if not can_restart():
+        return
+    con.commit()
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    shutil.copy2(DB_PATH, os.path.join(BACKUP_DIR, f"before-restart-{datetime.now():%Y-%m-%d-%H%M%S}.db"))
+    month = today_str()[:7]
+    end = month_bounds(month)[1].isoformat()
+    flag = "CASE WHEN substr(date,1,7)=? THEN 2 ELSE 1 END"
+    con.execute(f"UPDATE payments SET settled={flag} WHERE settled=0 AND date<=?", (month, end))
+    con.execute("UPDATE salary_payouts SET settled=1 WHERE settled=0 AND date<=?", (end,))
+    con.execute(f"UPDATE expenses SET settled={flag} WHERE settled=0 AND date<=? AND COALESCE(recurring,0)=0", (month, end))
+    con.execute("UPDATE expenses SET settled=1 WHERE settled=0 AND recurring>0 AND date<=?", (end,))
+    con.execute(f"UPDATE events SET settled={flag} WHERE settled=0 AND amount>0 AND date<=?", (month, today_str()))
+    data = json.loads(con.execute("SELECT data FROM settings WHERE id=1").fetchone()["data"])
+    data.update(finance_reset=today_str(), opening_balance=0)
+    con.execute("UPDATE settings SET data=? WHERE id=1", (json.dumps(data, ensure_ascii=False),))
+    con.commit()
+
+
+def settled_after_edit(old, new_date, recurring=0, settings=None):
+    """Keep a pre-restart row pre-restart when its date or kind is edited."""
+    r = reset_day(settings)
+    if not old or not r:
+        return old or 0
+    return 2 if not recurring and new_date[:7] == r.isoformat()[:7] else 1
+
+
 def coach_month_cost(con, coach, month=None):
     """What an active coach costs this month: monthly = fixed; session = sessions x rate.
     Nothing is charged for months before the coach joined."""
@@ -820,19 +884,22 @@ def _has_recurring(con):
         return False
 
 
-def month_expense_rows(con, month=None, settings=None, projected=False):
+def month_expense_rows(con, month=None, settings=None, projected=False, raw=False):
     """Effective expenses for a month, as dicts with an attributed `amount`:
     - one-off: dated in the month
     - monthly: every month from its start until it is stopped (end_date)
     - per session (court rent, water): unit price x sessions held in the month
       from its start date (projected=True counts the whole month's schedule).
-    Each row also carries `unit`, `kind` and `sessions`."""
+    Each row also carries `unit`, `kind` and `sessions`. In the month finance was
+    restarted, older costs count 0 (raw=True ignores the restart)."""
     month = month or date.today().strftime("%Y-%m")
     if not _has_recurring(con):
         return [dict(r, unit=r["amount"], kind=EXP_ONCE, sessions=0)
                 for r in con.execute("SELECT * FROM expenses WHERE date LIKE ?", (month + "%",)).fetchall()]
     settings = settings or get_settings()
     first, last = month_bounds(month)
+    reset = None if raw else reset_day(settings)
+    in_reset = bool(reset and month == reset.isoformat()[:7])
     out = []
     for r in con.execute("SELECT * FROM expenses ORDER BY date").fetchall():
         kind = int(r["recurring"] or 0)
@@ -840,15 +907,19 @@ def month_expense_rows(con, month=None, settings=None, projected=False):
         end = r["end_date"] if "end_date" in r.keys() else None
         row = dict(r, unit=r["amount"], kind=kind, sessions=0)
         if kind == EXP_ONCE:
-            if start.startswith(month):
+            if start.startswith(month) and (raw or r["settled"] < 2):
                 out.append(row)
         elif kind == EXP_MONTHLY:
             if start[:7] <= month and (not end or end[:7] >= month):
+                if in_reset and r["settled"]:
+                    row["amount"] = 0
                 out.append(row)
         elif kind == EXP_PER_SESSION:
             if start[:7] > month or (end and end[:7] < month):
                 continue
             lo = max(first, _d(start))
+            if in_reset and r["settled"]:
+                lo = max(lo, reset + timedelta(days=1))
             hi = last if projected else min(last, date.today())
             if end:
                 hi = min(hi, _d(end))
@@ -858,8 +929,8 @@ def month_expense_rows(con, month=None, settings=None, projected=False):
     return out
 
 
-def month_expense_total(con, month=None, settings=None, projected=False):
-    return round(sum((r["amount"] or 0) for r in month_expense_rows(con, month, settings, projected)), 2)
+def month_expense_total(con, month=None, settings=None, projected=False, raw=False):
+    return round(sum((r["amount"] or 0) for r in month_expense_rows(con, month, settings, projected, raw)), 2)
 
 
 def expenses_by_category(con, month=None, settings=None):
@@ -874,7 +945,13 @@ def expenses_by_category(con, month=None, settings=None):
     return sorted(out, key=lambda x: x["total"], reverse=True)
 
 
-def month_salaries(con, month):
+def month_salaries(con, month, settings=None, raw=False):
+    """Salary cost of a month. In the month finance was restarted, only salaries
+    actually handed over since the restart count."""
+    reset = None if raw else reset_day(settings)
+    if reset and month == reset.isoformat()[:7]:
+        return con.execute("SELECT COALESCE(SUM(amount),0) s FROM salary_payouts WHERE month=? AND settled=0",
+                           (month,)).fetchone()["s"]
     return sum(coach_month_cost(con, c, month) for c in con.execute("SELECT * FROM coaches WHERE active=1").fetchall())
 
 
@@ -888,6 +965,11 @@ def salary_status(con, coach, month):
     due / none (nothing earned, e.g. a per-session coach who didn't work)."""
     due = round(coach_month_cost(con, coach, month), 2)
     paid = salary_paid(con, coach["id"], month)
+    reset = reset_day()
+    if reset and month == reset.isoformat()[:7]:
+        before = con.execute("SELECT COALESCE(SUM(amount),0) s FROM salary_payouts WHERE coach_id=? AND month=? AND settled>0",
+                             (coach["id"], month)).fetchone()["s"]
+        due, paid = round(max(due - before, 0), 2), round(paid - before, 2)
     left = round(max(due - paid, 0), 2)
     state = "none" if due <= 0 and paid <= 0 else ("paid" if left <= 0 else ("partial" if paid > 0 else "due"))
     return {"due": due, "paid": paid, "left": left, "state": state}
@@ -958,7 +1040,10 @@ def earned_between(con, d1, d2, settings=None, _values=None):
     settings = settings or get_settings()
     values = _values if _values is not None else _session_values(con, settings)
     d1, d2 = _d(d1), min(_d(d2), date.today())
-    return round(sum(v * sum(1 for x in dates if d1 <= x <= d2) for v, dates in values), 2)
+    reset = reset_day(settings)
+    skip0 = reset.replace(day=1) if reset else None   # restart month counts from the day after the restart
+    return round(sum(v * sum(1 for x in dates if d1 <= x <= d2 and not (reset and skip0 <= x <= reset))
+                     for v, dates in values), 2)
 
 
 def unpaid_sessions(con):
@@ -997,10 +1082,10 @@ def finance(con, month=None, settings=None, _values=None):
     settings = settings or get_settings()
     first, last = month_bounds(month)
     revenue = con.execute(
-        "SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date LIKE ?", (month + "%",)).fetchone()["s"]
+        "SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?", (month + "%",)).fetchone()["s"]
     sponsor = event_income(con, month + "%", today_str())
     revenue += sponsor
-    salaries = month_salaries(con, month)
+    salaries = month_salaries(con, month, settings)
     other = month_expense_total(con, month, settings)
     expenses = round(salaries + other, 2)
     profit = round(revenue - expenses, 2)
@@ -1011,10 +1096,10 @@ def finance(con, month=None, settings=None, _values=None):
             "margin": margin}
 
 
-def event_income(con, date_like, upto):
+def event_income(con, date_like, upto, max_settled=1):
     """Sponsorship / event money with a date matching date_like, up to `upto`."""
-    return round(con.execute("SELECT COALESCE(SUM(amount),0) s FROM events WHERE amount>0 AND date LIKE ? AND date<=?",
-                             (date_like, upto)).fetchone()["s"], 2)
+    return round(con.execute("SELECT COALESCE(SUM(amount),0) s FROM events WHERE amount>0 AND date LIKE ? AND date<=? "
+                             "AND settled<=?", (date_like, upto, max_settled)).fetchone()["s"], 2)
 
 
 def _months_from(first_month, last_month):
@@ -1030,25 +1115,30 @@ def cash_balance(con, settings=None):
     """Cash the academy should be holding right now: opening balance + every
     payment received - every expense to date - salaries actually paid out."""
     settings = settings or get_settings()
-    this_month = date.today().strftime("%Y-%m")
-    starts = []
-    for sql in ("SELECT MIN(date) m FROM payments", "SELECT MIN(date) m FROM expenses",
-                "SELECT MIN(join_date) m FROM coaches WHERE active=1"):
-        v = con.execute(sql).fetchone()["m"]
-        if v:
-            starts.append(v[:7])
-    paid_in = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date<=?",
-                          (today_str(),)).fetchone()["s"] + event_income(con, "%", today_str())
-    # salaries count when actually handed over, so the balance is real cash
-    paid_out = con.execute("SELECT COALESCE(SUM(amount),0) s FROM salary_payouts WHERE date<=?",
-                           (today_str(),)).fetchone()["s"]
-    tracked = settings.get("salary_tracking_from") or this_month
-    out = 0.0
-    for m in _months_from(min(starts), this_month) if starts else []:
-        out += month_expense_total(con, m, settings)
-        if m < tracked:
-            out += month_salaries(con, m)   # settled before payouts were tracked
-    return round(float(settings.get("opening_balance") or 0) + paid_in - paid_out - out, 2)
+    today, this_month = today_str(), today_str()[:7]
+    reset = reset_day(settings)
+
+    def total(sql):
+        return con.execute("SELECT COALESCE(SUM(amount),0) s FROM " + sql, (today,)).fetchone()["s"]
+
+    # settled=0: only money since the last restart (everything, if never restarted)
+    cash = float(settings.get("opening_balance") or 0) + total("payments WHERE settled=0 AND date<=?") \
+        + event_income(con, "%", today, max_settled=0) \
+        - total("salary_payouts WHERE settled=0 AND date<=?") \
+        - total("expenses WHERE settled=0 AND COALESCE(recurring,0)=0 AND date<=?")
+    # monthly / per-session costs, month by month
+    first = con.execute("SELECT MIN(date) m FROM expenses WHERE recurring>0").fetchone()["m"]
+    for m in _months_from(first[:7], this_month) if first and first[:7] <= this_month else []:
+        cash -= sum(r["amount"] or 0 for r in month_expense_rows(con, m, settings) if r["kind"] != EXP_ONCE
+                    and (not reset or m >= reset.isoformat()[:7]))
+    if not reset:   # months settled before payouts were tracked
+        tracked = settings.get("salary_tracking_from") or this_month
+        starts = [v[:7] for v in (con.execute(q).fetchone()["m"] for q in (
+            "SELECT MIN(date) m FROM payments", "SELECT MIN(date) m FROM expenses",
+            "SELECT MIN(join_date) m FROM coaches WHERE active=1")) if v]
+        cash -= sum(month_salaries(con, m, settings) for m in
+                    (_months_from(min(starts), this_month) if starts else []) if m < tracked)
+    return round(cash, 2)
 
 
 def month_projection(con, settings=None):
@@ -1059,7 +1149,7 @@ def month_projection(con, settings=None):
     today = date.today()
     month = today.strftime("%Y-%m")
     first, last = month_bounds(month)
-    received = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date LIKE ?",
+    received = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?",
                            (month + "%",)).fetchone()["s"] + event_income(con, month + "%", today_str())
     due = []
     for p in con.execute("SELECT id, full_name FROM players WHERE status='active'").fetchall():
@@ -1072,7 +1162,11 @@ def month_projection(con, settings=None):
                          (month + "%", today_str())).fetchall():
         due.append({"id": None, "name": e["title"], "date": e["date"], "amount": e["amount"], "used": 0, "total": 0})
     expected_in = round(sum(d["amount"] or 0 for d in due), 2)
-    costs = round(month_salaries(con, month) + month_expense_total(con, month, settings, projected=True), 2)
+    costs = month_salaries(con, month, settings) + month_expense_total(con, month, settings, projected=True)
+    reset = reset_day(settings)
+    if reset and month == reset.isoformat()[:7]:   # salaries of this month still to be handed over
+        costs += sum(salary_status(con, c, month)["left"] for c in con.execute("SELECT * FROM coaches WHERE active=1").fetchall())
+    costs = round(costs, 2)
     due.sort(key=lambda d: d["date"])
     return {"received": round(received, 2), "expected_in": expected_in, "costs": costs,
             "landing": round(received + expected_in - costs, 2), "due": due}
@@ -1089,7 +1183,7 @@ def weekly_cash(con, weeks=8, settings=None):
     for i in range(weeks - 1, -1, -1):
         w0 = start - timedelta(days=7 * i)
         w1 = w0 + timedelta(days=6)
-        cash = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date BETWEEN ? AND ?",
+        cash = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date BETWEEN ? AND ?",
                            (w0.isoformat(), w1.isoformat())).fetchone()["s"]
         out.append({"d": w0.strftime("%d/%m"), "cash": round(cash, 2),
                     "earned": earned_between(con, w0, w1, settings, values)})
@@ -1108,6 +1202,73 @@ def add_pending_player(con, full_name, group_id, guardian_phone="", gender="M",
     )
     con.commit()
     return cur.lastrowid
+
+
+# ---------- player logins ----------
+
+DEFAULT_PASSWORD = "1234"
+_ARABIC = str.maketrans("أإآٱىة", "اااايه")
+
+
+def norm_login(text):
+    """Forgiving form of a name or username: any case, any Arabic spelling, any digits."""
+    out = "".join(c for c in unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", text or "").translate(_ARABIC))
+                  if c.isalnum() and c != "ـ")
+    return "".join(str(unicodedata.digit(c, c)) for c in out.casefold())
+
+
+def norm_digits(text):
+    """Arabic-keyboard digits typed in a password -> 0-9."""
+    return "".join(str(unicodedata.digit(c, c)) for c in text)
+
+
+def ensure_accounts(con):
+    """Give every player without a login one: first name, then name2, name3..."""
+    rows = con.execute("SELECT id, full_name FROM players WHERE username IS NULL ORDER BY id").fetchall()
+    if not rows:
+        return
+    taken = {r["username"] for r in con.execute("SELECT username FROM players WHERE username IS NOT NULL")}
+    for p in rows:
+        parts = (p["full_name"] or "").split()
+        # "Abd Alrahman" / "عبد الرحمن" is one first name written as two words
+        first = "".join(parts[:2]) if parts and norm_login(parts[0]) in ("abd", "عبد") else (parts[0] if parts else "")
+        base = norm_login(first) or "player"
+        name, n = base, 2
+        while name in taken:
+            name, n = f"{base}{n}", n + 1
+        taken.add(name)
+        con.execute("UPDATE players SET username=? WHERE id=?", (name, p["id"]))
+    con.commit()
+
+
+def set_password(con, player_id, pw_hash):
+    """New password (None = back to the default). The new stamp signs out every device."""
+    stamp = secrets.token_hex(8)
+    con.execute("UPDATE players SET pw_hash=?, pw_stamp=? WHERE id=?", (pw_hash, stamp, player_id))
+    con.commit()
+    return stamp
+
+
+LOCK_SECONDS = 600
+
+
+def login_blocked(con, key, limit):
+    r = con.execute("SELECT n, last FROM login_fails WHERE key=?", (key,)).fetchone()
+    return bool(r and r["n"] >= limit and time.time() - r["last"] < LOCK_SECONDS)
+
+
+def login_failed(con, *keys):
+    now = time.time()
+    con.execute("DELETE FROM login_fails WHERE last<?", (now - LOCK_SECONDS,))
+    for k in keys:
+        con.execute("INSERT INTO login_fails (key,n,last) VALUES (?,1,?) "
+                    "ON CONFLICT(key) DO UPDATE SET n=n+1, last=excluded.last", (k, now))
+    con.commit()
+
+
+def login_ok(con, key):
+    con.execute("DELETE FROM login_fails WHERE key=?", (key,))
+    con.commit()
 
 
 # ---------- backups ----------

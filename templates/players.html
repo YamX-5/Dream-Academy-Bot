@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
-{% from "_ui.html" import tally, initials %}
+{% from "_ui.html" import sessions, initials, dmon %}
 {% block title %}{{ t('players_title') }}{% endblock %}
 {% macro qs(group=f_group, status=f_status, renewal=f_renewal) -%}
 ?{% if q %}q={{ q|urlencode }}&{% endif %}{% if group %}group={{ group }}&{% endif %}{% if f_gender %}gender={{ f_gender }}&{% endif %}{% if status %}status={{ status }}&{% endif %}{% if renewal %}renewal=1{% endif %}
@@ -13,7 +13,8 @@
       <h1 class="h-page">{{ t('players_title') }}</h1>
       <div class="sub mt-1 num">{{ t('p_showing', n=players|length) }}</div>
     </div>
-    <div class="ms-auto flex gap-2">
+    <div class="ms-auto flex gap-2 flex-wrap">
+      <a href="/players/logins" class="btn btn-line btn-sm">{{ t('lg_title') }}</a>
       <a href="/groups" class="btn btn-line btn-sm">{{ icon('grid','w-4 h-4') }}{{ t('nav_groups') }}</a>
       <a href="/players/new" class="btn btn-ink btn-sm">{{ icon('plus','w-4 h-4') }}{{ t('new_player') }}</a>
     </div>
@@ -69,20 +70,15 @@
               {% if p.status=='left' %}<span class="tag tag-mute">{{ t('st_left') }}</span>{% endif %}
               {% if not p.trial_used and not info.sub %}<span class="tag tag-ok">{{ t('trial_tag') }}</span>{% endif %}
             </div>
-            <div class="mt-1.5 flex items-center gap-2.5 flex-wrap">
-              {% if info.active %}
-                {{ tally(info.used, info.sub.sessions_total, warn=info.needs_renewal) }}
-                <span class="sub num {{ 'text-warn' if info.needs_renewal }}">
-                  {% if info.upcoming %}{{ t('p_starts', d=info.sub.start_date[8:10] ~ '/' ~ info.sub.start_date[5:7]) }}
-                  {% else %}{{ t('left_expires', n=info.left, d=info.sub.expiry_date[8:10] ~ '/' ~ info.sub.expiry_date[5:7]) }}{% endif %}</span>
-              {% else %}
-                <span class="sub {{ 'text-bad' if p.status == 'active' }}">{{ t('no_active_sub') }}</span>
-              {% endif %}
-              <span class="sub text-faint">· {{ gname.get(p.group_id) or p.group_name or '-' }}</span>
+            <div class="sub truncate mt-0.5">
+              {%- set grp = gname.get(p.group_id) or p.group_name %}
+              {%- if info.active %}<span class="{{ 'text-warn' if info.needs_renewal }}">{{ t('p_starts', d=dmon(info.sub.start_date, lang)) if info.upcoming else t('pt_ends') ~ ' ' ~ dmon(info.sub.expiry_date, lang) }}</span>
+              {%- else %}<span class="{{ 'text-bad' if p.status == 'active' }}">{{ t('no_sub_badge') }}</span>{% endif %}{% if grp %} · {{ grp }}{% endif %}
             </div>
           </div>
         </a>
         <div class="end">
+          {% if p.status in ['active', 'frozen'] %}{{ sessions(info.left if info.active else 0, info.sub.sessions_total if info.sub else 12, warn=info.needs_renewal, dead=not info.active) }}{% endif %}
           {% if p.guardian_phone %}
           <a href="https://wa.me/{{ wa_num(p.guardian_phone) }}" target="_blank" rel="noopener" class="btn btn-line btn-sm btn-icon" title="{{ t('wa_guardian') }}" aria-label="{{ t('wa_guardian') }}">{{ icon('whatsapp','w-4 h-4') }}</a>
           {% elif p.phone %}

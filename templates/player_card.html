@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
 {% from "_logo.html" import logo %}
-{% from "_ui.html" import tally, money, dmon, mony %}
+{% from "_ui.html" import sessions, money, dmon %}
 {% block title %}{{ p.full_name }}{% endblock %}
 {% macro dm(iso) %}{{ dmon(iso, lang) }}{% endmacro %}
 {% block content %}
@@ -33,23 +33,18 @@
         <span class="wordmark !text-[10px]">DREAM ACADEMY</span>
       </div>
       
-      <div class="mt-auto">
-        <div class="name truncate">{{ p.full_name }}</div>
-        <div class="text-[12px] font-semibold text-[#A3A8B2] mt-0.5 truncate">{{ p.group_name or t('no_group') }}</div>
-        <div class="mt-3 flex items-center gap-3 flex-wrap">
-          {% if info.active %}
-            {{ tally(info.used, info.sub.sessions_total, warn=info.needs_renewal) }}
-            <span class="text-[12.5px] font-bold num">{% if info.upcoming %}{{ t('p_starts', d=dm(info.sub.start_date)) }}{% else %}{{ t('p_left_n', n=info.left) }}{% endif %}</span>
-          {% else %}
-            {{ tally(0, info.sub.sessions_total if info.sub else settings.sessions_per_month, dead=True, anim=False) }}
-            <span class="text-[12.5px] font-bold text-bad">{{ t('no_active_sub') }}</span>
-          {% endif %}
+      <div class="mt-6 flex items-center gap-4">
+        {{ sessions(info.left, info.sub.sessions_total if info.sub else settings.sessions_per_month, warn=info.needs_renewal, dead=not info.active, size='lg', go=True) }}
+        <div class="min-w-0">
+          <div class="name truncate">{{ p.full_name }}</div>
+          <div class="sub truncate mt-0.5">{{ p.group_name or t('no_group') }}</div>
+          <div class="mt-2 text-[15px] font-semibold">{% if not info.active %}<span class="bad-hi">{{ t('no_active_sub') }}</span>{% elif info.upcoming %}{{ t('p_starts', d=dm(info.sub.start_date)) }}{% else %}{{ t('pt_left_one') if info.left == 1 else t('pt_left') }}{% endif %}</div>
         </div>
-        <div class="mt-3 grid grid-cols-3 gap-2 label !text-[10px]">
-          <div>{{ t('p_member_since') }}<div class="text-[13px] font-bold text-[#ECEEF2] normal-case tracking-normal mt-0.5">{{ mony(p.join_date, lang) }}</div></div>
-          <div>{{ t('p_next') }}<div class="text-[13px] font-bold text-[#ECEEF2] normal-case tracking-normal mt-0.5">{{ dmon(info.next_session, lang) }}</div></div>
-          <div class="text-end">{{ t('p_package') }}<div class="text-[13px] font-bold text-[#ECEEF2] normal-case tracking-normal mt-0.5">{{ money(info.sub.price) if info.sub else '-' }} JD</div></div>
-        </div>
+      </div>
+      <div class="mt-6 grid grid-cols-3 gap-2 label">
+        <div>{{ t('pt_started') }}<div class="pt-v !text-[15px] text-[#ECEEF2]">{{ dm(info.sub.start_date) if info.sub else '-' }}</div></div>
+        <div>{{ t('pt_ends') if info.active else t('pt_ended') }}<div class="pt-v !text-[15px] text-[#ECEEF2]">{{ dm(info.sub.expiry_date) if info.sub else '-' }}</div></div>
+        <div>{{ t('p_next') }}<div class="pt-v !text-[15px] text-[#ECEEF2]">{{ dm(info.next_session) }}</div></div>
       </div>
     </div>
 
@@ -126,7 +121,7 @@
             </form>
             <div class="flex items-center justify-between mt-3">
               <a class="text-accent text-[13px] font-bold num" href="/receipt/{{ pay.id }}">{{ pay.receipt_no }}</a>
-              <form method="post" action="/payments/{{ pay.id }}/delete" onsubmit="return confirm({{ t('confirm_delete_payment')|tojson }})">
+              <form method="post" action="/payments/{{ pay.id }}/delete" onsubmit="return confirm({{ t('confirm_delete_payment')|tojson|forceescape }})">
                 <button class="btn btn-danger btn-xs">{{ t('delete_payment') }}</button>
               </form>
             </div>
@@ -158,7 +153,7 @@
               <div class="col-span-3 sub">{{ t('sub_expiry_auto', d=s.expiry_date) }}</div>
               <button class="btn btn-ink btn-sm col-span-3">{{ t('save') }}</button>
             </form>
-            <form method="post" action="/subscriptions/{{ s.id }}/delete" class="mt-3 text-end" onsubmit="return confirm({{ t('confirm_delete_sub')|tojson }})">
+            <form method="post" action="/subscriptions/{{ s.id }}/delete" class="mt-3 text-end" onsubmit="return confirm({{ t('confirm_delete_sub')|tojson|forceescape }})">
               <input type="hidden" name="drop_payments" value="1">
               <button class="btn btn-danger btn-xs">{{ t('delete_sub') }}</button>
             </form>
@@ -203,6 +198,19 @@
       <div class="sheet-ft sub">{{ t('p_freeze_hint') }}</div>
     </section>
   </div>
+  {% if p.status in ['active', 'frozen'] %}
+  <section class="sheet" id="login">
+    <div class="sheet-hd"><h2 class="h-sec">{{ t('lg_section') }}</h2><span class="meta"><a href="/players/logins" class="text-accent font-semibold">{{ t('see_all') }}</a></span></div>
+    <div class="row stack-sm">
+      <div class="flex-1 min-w-0"><div class="font-semibold truncate"><bdi>{{ p.username }}</bdi></div>
+        <div class="sub">{{ t('lg_changed') if p.pw_hash else t('lg_default') ~ ' · 1234' }}</div></div>
+      <div class="end">
+        {% if p.pw_hash %}<form method="post" action="/players/{{ p.id }}/reset-login" onsubmit="return confirm({{ t('lg_confirm_reset')|tojson|forceescape }})"><button class="btn btn-line btn-sm">{{ t('lg_reset') }}</button></form>{% endif %}
+        {% if login_wa %}<a href="{{ login_wa }}" target="_blank" rel="noopener" class="btn btn-wa btn-sm">{{ icon('whatsapp','w-4 h-4') }}{{ t('lg_send') }}</a>{% endif %}
+      </div>
+    </div>
+  </section>
+  {% endif %}
 </div>
 
 <!-- renew sheet -->

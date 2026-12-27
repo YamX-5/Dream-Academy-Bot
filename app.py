@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import secrets
 import subprocess
 import threading
 import urllib.parse
@@ -16,6 +17,7 @@ from functools import wraps
 
 from flask import (Flask, abort, jsonify, redirect, render_template, request,
                    send_file, session, url_for)
+from werkzeug.security import check_password_hash, generate_password_hash
 
 import database as db
 import excel_io
@@ -34,11 +36,27 @@ if os.name != "nt":
         _time.tzset()
 
 app = Flask(__name__)
-app.secret_key = "dream-academy-local-secret-key-2026"
+
+
+def _secret_key():
+    """Random key that signs logins, created once per machine and never committed."""
+    path = os.path.join(BASE_DIR, "secret.key")
+    if not os.path.exists(path):
+        tmp = f"{path}.{secrets.token_hex(4)}"
+        with open(tmp, "w") as f:
+            f.write(secrets.token_hex(32))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    with open(path) as f:
+        return f.read().strip()
+
+
+app.secret_key = _secret_key()
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.json.ensure_ascii = False
 
 # bump this string whenever the UI changes so you can confirm a fresh load
-BUILD = "v14 · 2026-10-04"
+BUILD = "v15 · 2026-12-27"
 
 
 @app.after_request
@@ -74,7 +92,19 @@ def is_local_request():
     return host in ("127.0.0.1", "localhost", "::1")
 
 
+def client_ip():
+    """The visitor's address. PythonAnywhere and the tunnel sit in front of the app,
+    so remote_addr alone would be the same for everyone."""
+    if (request.host or "").split(":")[0].endswith(".pythonanywhere.com"):
+        return request.headers.get("X-Real-IP") or request.remote_addr
+    if request.remote_addr in ("127.0.0.1", "::1"):
+        return request.headers.get("Cf-Connecting-Ip") or request.remote_addr
+    return request.remote_addr
+
+
 def current_role():
+    if session.get("role") == "player":
+        return "player"
     if is_local_request():
         return "admin"
     return session.get("role")
@@ -92,34 +122,70 @@ def require_role(*roles):
             if roles and role not in roles:
                 if request.path.startswith("/api/"):
                     return jsonify({"error": "forbidden"}), 403
-                return redirect(url_for("attendance_page"))
+                return redirect(url_for("portal" if role == "player" else "attendance_page"))
             return fn(*a, **kw)
         return wrapper
     return deco
 
 
+def _start_session(**values):
+    session.clear()
+    session.update(values)
+    session.permanent = True
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    error = None
+    nxt = request.args.get("next") or ""
+    if not re.match(r"/(?![/\\])[^\x00-\x20]*\Z", nxt):   # only pages of this app
+        nxt = ""
+    tab = "staff" if request.args.get("as") == "staff" or (nxt and not nxt.startswith("/portal")) else "player"
+    error, username = None, ""
     if request.method == "POST":
-        pin = (request.form.get("pin") or "").strip()
-        st = db.get_settings()
-        if pin == str(st.get("admin_pin")):
-            session["role"] = "admin"
-            session.permanent = True
-            return redirect(request.args.get("next") or url_for("dashboard"))
-        if pin == str(st.get("coach_pin")):
-            session["role"] = "coach"
-            session.permanent = True
-            return redirect(url_for("attendance_page"))
-        error = translate(current_lang(), "wrong_pin")
-    return render_template("login.html", error=error)
+        con = db.get_db()
+        try:
+            ip, lang = client_ip(), current_lang()
+            if "pin" in request.form:
+                tab, key = "staff", f"staff:{ip}"
+                pin = db.norm_digits((request.form["pin"] or "").strip())
+                st = db.get_settings()
+                role = {str(st.get("coach_pin")): "coach", str(st.get("admin_pin")): "admin"}.get(pin)
+                if db.login_blocked(con, key, 8):
+                    error = translate(lang, "pt_locked")
+                elif role:
+                    db.login_ok(con, key)
+                    _start_session(role=role)
+                    return redirect((nxt or url_for("dashboard")) if role == "admin" else url_for("attendance_page"))
+                else:
+                    db.login_failed(con, key)
+                    error = translate(lang, "wrong_pin")
+            else:
+                tab, username = "player", (request.form.get("username") or "").strip()[:60]
+                name = db.norm_login(username)
+                pw = db.norm_digits((request.form.get("password") or "").strip())[:200]
+                key, ip_key = f"player:{name}:{ip}", f"players:{ip}"
+                if db.login_blocked(con, key, 8) or db.login_blocked(con, ip_key, 200):
+                    error = translate(lang, "pt_locked")
+                else:
+                    db.ensure_accounts(con)
+                    p = con.execute("SELECT id, pw_hash, pw_stamp FROM players WHERE username=? "
+                                    "AND status IN ('active','frozen')", (name,)).fetchone()
+                    if p and (check_password_hash(p["pw_hash"], pw) if p["pw_hash"] else pw == db.DEFAULT_PASSWORD):
+                        db.login_ok(con, key)
+                        _start_session(role="player", player_id=p["id"],
+                                       stamp=p["pw_stamp"] or db.set_password(con, p["id"], p["pw_hash"]))
+                        return redirect(url_for("portal"))
+                    db.login_failed(con, key, ip_key)
+                    error = translate(lang, "pt_wrong")
+        finally:
+            con.close()
+    return render_template("login.html", error=error, tab=tab, username=username, role=None)
 
 
 @app.route("/logout")
 def logout():
     session.clear()
-    return redirect(url_for("login"))
+    return redirect(url_for("login", **({"as": "staff"} if request.args.get("as") == "staff" else {})))
 
 
 @app.before_request
@@ -271,6 +337,8 @@ def home():
     role = current_role()
     if role is None:
         return redirect(url_for("login"))
+    if role == "player":
+        return redirect(url_for("portal"))
     if role == "coach":
         return redirect(url_for("attendance_page"))
     return redirect(url_for("dashboard"))
@@ -289,7 +357,7 @@ def dashboard():
         "present_today": con.execute(
             "SELECT COUNT(*) c FROM attendance WHERE session_date=? AND status='present'", (today,)).fetchone()["c"],
         "revenue_month": con.execute(
-            "SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date LIKE ?", (month + "%",)).fetchone()["s"],
+            "SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?", (month + "%",)).fetchone()["s"],
         "unpaid_count": db.unpaid_sessions(con),
         "attendance_rate": db.month_attendance_rate(con, month),
     }
@@ -334,7 +402,7 @@ def dashboard():
         "GROUP BY session_date ORDER BY session_date DESC LIMIT 12").fetchall()
     att_chart = [{"d": r["session_date"][5:], "v": r["present"]} for r in reversed(att_sessions)]
     rev_rows = con.execute(
-        "SELECT substr(date,1,7) m, SUM(amount) s FROM payments GROUP BY m ORDER BY m DESC LIMIT 6").fetchall()
+        "SELECT substr(date,1,7) m, SUM(amount) s FROM payments WHERE settled<2 GROUP BY m ORDER BY m DESC LIMIT 6").fetchall()
     rev_chart = [{"d": r["m"], "v": r["s"]} for r in reversed(rev_rows)]
     grp_rows = con.execute(
         "SELECT g.name_ar n, COUNT(p.id) c FROM groups g LEFT JOIN players p "
@@ -360,6 +428,7 @@ def dashboard():
                            frozen_count=frozen_count, today_training=today_training,
                            today_costs=today_costs, salaries_owed=salaries_owed,
                            presets=st.get("cost_presets") or [],
+                           weak_pins=str(st["admin_pin"]) == "0000" or str(st["coach_pin"]) == "1234",
                            today=today, month=month)
 
 
@@ -479,6 +548,7 @@ def api_suggest_group():
 def player_card(pid):
     con = db.get_db()
     gcol = "COALESCE(NULLIF(g.name_en,''), g.name_ar)" if current_lang() == "en" else "COALESCE(NULLIF(g.name_ar,''), g.name_en)"
+    db.ensure_accounts(con)
     p = con.execute(
         f"SELECT p.*, {gcol} AS group_name FROM players p LEFT JOIN groups g ON g.id=p.group_id WHERE p.id=?",
         (pid,)).fetchone()
@@ -518,7 +588,148 @@ def player_card(pid):
     return render_template("player_card.html", p=p, info=info, subs=subs, pays=pays, att=att,
                            att_stats=att_stats, wa=wa, settings=st, prev_expiry=prev_expiry,
                            suggested_start=suggested_start, balance=balance, freezes=freezes,
-                           trial_date=trial_date, today=date.today().isoformat())
+                           trial_date=trial_date, today=date.today().isoformat(), login_wa=login_wa(p))
+
+
+# ---------------- player logins (admin side) ----------------
+
+def login_wa(p):
+    """WhatsApp link that sends a player their portal login."""
+    phone = p["guardian_phone"] or p["phone"]
+    if not phone:
+        return None
+    msg = (f"مرحبا، هاد حساب {p['full_name']} بأكاديمية Dream Academy عشان تشوفوا الحصص الباقية:\n"
+           f"{coach_access_url()}{url_for('portal')}\n"
+           f"اسم المستخدم: {p['username']}\n")
+    if not p["pw_hash"]:
+        msg += f"كلمة السر: {db.DEFAULT_PASSWORD} (بتغيّروها أول مرة بتدخلوا)"
+    return wa_link(phone, msg)
+
+
+@app.route("/players/logins")
+@require_role("admin")
+def player_logins():
+    con = db.get_db()
+    db.ensure_accounts(con)
+    rows = con.execute("SELECT id, full_name, username, pw_hash, phone, guardian_phone FROM players "
+                       "WHERE status IN ('active','frozen') ORDER BY full_name").fetchall()
+    con.close()
+    return render_template("logins.html", rows=[{**dict(p), "wa": login_wa(p)} for p in rows],
+                           url=coach_access_url() + url_for("portal"))
+
+
+@app.route("/players/<int:pid>/reset-login", methods=["POST"])
+@require_role("admin")
+def player_reset_login(pid):
+    con = db.get_db()
+    db.set_password(con, pid, None)
+    con.close()
+    return redirect(url_for("player_card", pid=pid) + "#login")
+
+
+# ---------------- player portal ----------------
+
+def portal_page(fn):
+    """Runs on every portal request: the player still exists, is allowed in, holds the
+    current password, and has replaced the default one."""
+    @wraps(fn)
+    def wrapper():
+        if session.get("role") != "player":
+            return redirect(url_for("login"))
+        con = db.get_db()
+        try:
+            # explicit columns: staff notes and the password never reach a portal page
+            p = con.execute(
+                "SELECT p.id, p.full_name, p.username, p.status, p.join_date, p.pw_stamp, p.pw_hash IS NULL AS must_change, "
+                "g.name_en, g.name_ar, g.time_slot FROM players p LEFT JOIN groups g ON g.id=p.group_id "
+                "WHERE p.id=? AND p.status IN ('active','frozen')", (session.get("player_id"),)).fetchone()
+            if not p or not p["pw_stamp"] or p["pw_stamp"] != session.get("stamp"):
+                session.clear()
+                return redirect(url_for("login"))
+            if p["must_change"] and fn.__name__ != "portal_password":
+                return redirect(url_for("portal_password"))
+            return fn(con, p)
+        finally:
+            con.close()
+    return wrapper
+
+
+def player_notices(con, p, info, balance, settings):
+    """What the player should know now: [{key, tone, text}], most urgent first.
+    The key changes when the news changes, so the page can mark it as new."""
+    lang, today = current_lang(), date.today()
+    out = []
+
+    def add(kind, tone, on, **kw):
+        out.append({"key": f"{kind}:{on}:{'-'.join(str(v) for v in kw.values())}", "tone": tone, "date": on,
+                    "text": translate(lang, "pt_n_" + kind, **kw)})
+    sub = info["sub"]
+    if p["status"] == "frozen":
+        add("frozen", "acc", "")
+    elif not info["active"]:
+        add("ended" if sub else "none", "bad", sub["expiry_date"] if sub else "")
+    elif info["upcoming"]:
+        add("starts", "acc", sub["start_date"])
+    elif info["left"] <= 2:
+        add("low" if info["left"] > 1 else ("last_one" if info["left"] else "last_day"), "warn", sub["expiry_date"], n=info["left"])
+    if balance > 0:
+        add("owes", "warn", "", n=f"{balance:g}")
+    entries = db.schedule_entries(settings)
+    for c in sorted(settings.get("closed_days") or [], key=lambda c: c["date"]):
+        d = date.fromisoformat(c["date"])
+        if -3 <= (d - today).days <= 21 and d.weekday() in db.weekdays_on(entries, d):
+            add("off", "acc", c["date"], note=f" ({c['note']})" if c.get("note") else "")
+    pay = con.execute("SELECT date, amount FROM payments WHERE player_id=? AND date BETWEEN ? AND ? ORDER BY date DESC, id DESC LIMIT 1",
+                      (p["id"], (today - timedelta(days=14)).isoformat(), today.isoformat())).fetchone()
+    if pay:
+        add("paid", "ok", pay["date"], n=f"{pay['amount']:g}")
+    return out
+
+
+@app.route("/portal")
+@portal_page
+def portal(con, p):
+    st = db.get_settings()
+    info = player_sub_info(con, p, st)
+    if p["status"] == "frozen":
+        info["next_session"] = None
+    today = date.today().isoformat()
+    upcoming = [d.isoformat() for d in db.sub_progress(con, info["sub"], st)["dates"] if d.isoformat() >= today] \
+        if info["active"] and p["status"] == "active" else []
+    balance = db.player_balance(con, p["id"])
+    att = con.execute("SELECT session_date, status FROM attendance WHERE player_id=? ORDER BY session_date DESC LIMIT 12",
+                      (p["id"],)).fetchall()
+    pays = con.execute("SELECT date, amount, method, receipt_no FROM payments WHERE player_id=? ORDER BY date DESC, id DESC LIMIT 12",
+                       (p["id"],)).fetchall()
+    return render_template("portal.html", role="player", p=p, info=info, upcoming=upcoming, balance=balance, att=att, pays=pays,
+                           stats=db.attendance_rate(con, p["id"]), notices=player_notices(con, p, info, balance, st),
+                           academy_wa=jordan_wa_number(st.get("academy_phone")), today=today)
+
+
+@app.route("/portal/password", methods=["GET", "POST"])
+@portal_page
+def portal_password(con, p):
+    error = None
+    if request.method == "POST":
+        new = db.norm_digits((request.form.get("new") or "").strip())
+        if not p["must_change"]:
+            cur = db.norm_digits((request.form.get("current") or "").strip())[:200]
+            key = f"change:{p['id']}"
+            row = con.execute("SELECT pw_hash FROM players WHERE id=?", (p["id"],)).fetchone()
+            if db.login_blocked(con, key, 8):
+                error = "pt_locked"
+            elif not check_password_hash(row["pw_hash"], cur):
+                db.login_failed(con, key)
+                error = "pt_wrong_current"
+        if not error and not 6 <= len(new) <= 200:
+            error = "pt_too_short"
+        elif not error and db.norm_login(new) == p["username"]:
+            error = "pt_too_easy"
+        if not error:
+            session["stamp"] = db.set_password(con, p["id"], generate_password_hash(new))
+            return redirect(url_for("portal"))
+    return render_template("portal_password.html", role="player", p=p,
+                           error=translate(current_lang(), error) if error else None)
 
 
 @app.route("/api/players/<int:pid>/renew", methods=["POST"])
@@ -658,8 +869,8 @@ def payment_edit(pay_id):
         method = (f.get("method") or pay["method"]).strip()
         pdate = (f.get("date") or pay["date"]).strip()
         note = (f.get("note") if f.get("note") is not None else pay["note"]).strip()
-        con.execute("UPDATE payments SET amount=?, method=?, date=?, note=? WHERE id=?",
-                    (amount, method, pdate, note, pay_id))
+        con.execute("UPDATE payments SET amount=?, method=?, date=?, note=?, settled=? WHERE id=?",
+                    (amount, method, pdate, note, db.settled_after_edit(pay["settled"], pdate), pay_id))
         con.commit()
     pid = pay["player_id"] if pay else None
     con.close()
@@ -864,7 +1075,7 @@ def payments_page():
         args.append(method)
     sql += " ORDER BY pm.date DESC, pm.id DESC"
     rows = con.execute(sql, args).fetchall()
-    total = sum(r["amount"] for r in rows)
+    total = sum(r["amount"] for r in rows if r["settled"] < 2)
     months = month_options(con)
     if month not in months:
         months.insert(0, month)
@@ -932,7 +1143,9 @@ def settings_page():
             # schedule changes apply from a date, so past sessions never move
             db.set_training_days(st, new_days, _iso(f.get("days_from")) or date.today().isoformat())
         try:
-            st["opening_balance"] = float(f.get("opening_balance") or 0)
+            # only when really edited: a settings tab left open must not undo a finance restart
+            if f.get("opening_balance") != f.get("opening_was"):
+                st["opening_balance"] = float(f.get("opening_balance") or 0)
         except ValueError:
             pass
         st["academy_phone"] = (f.get("academy_phone") or "").strip()
@@ -1104,8 +1317,8 @@ def analytics_page():
     active = con.execute("SELECT COUNT(*) c FROM players WHERE status='active'").fetchone()["c"]
     rate = db.month_attendance_rate(con, month)
     prev_rate = db.month_attendance_rate(con, prev_month)
-    rev = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date LIKE ?", (month + "%",)).fetchone()["s"]
-    prev_rev = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE date LIKE ?", (prev_month + "%",)).fetchone()["s"]
+    rev = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?", (month + "%",)).fetchone()["s"]
+    prev_rev = con.execute("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE settled<2 AND date LIKE ?", (prev_month + "%",)).fetchone()["s"]
 
     # charts
     att_rows = con.execute(
@@ -1114,7 +1327,7 @@ def analytics_page():
     att_chart = [{"d": r["session_date"][5:], "v": (round(r["p"]*100/(r["p"]+r["a"])) if (r["p"]+r["a"]) else 0)}
                  for r in reversed(att_rows)]
     rev_rows = con.execute(
-        "SELECT substr(date,1,7) m, SUM(amount) s FROM payments GROUP BY m ORDER BY m DESC LIMIT 6").fetchall()
+        "SELECT substr(date,1,7) m, SUM(amount) s FROM payments WHERE settled<2 GROUP BY m ORDER BY m DESC LIMIT 6").fetchall()
     rev_chart = [{"d": r["m"][2:], "v": r["s"]} for r in reversed(rev_rows)]
     grp_rows = con.execute(
         "SELECT COALESCE(g.name_ar, g.name_en) n, g.id gid FROM groups g").fetchall()
@@ -1233,7 +1446,7 @@ def finance_page():
     owed = with_owed_wa(db.money_owed(con, st))
     balance = db.cash_balance(con, st)
     weekly = db.weekly_cash(con, 8, st)
-    fixed_monthly = db.month_salaries(con, month) + db.month_expense_total(con, month, st, projected=True)
+    fixed_monthly = db.month_salaries(con, month, st, raw=True) + db.month_expense_total(con, month, st, projected=True, raw=True)
     runway = round(balance / fixed_monthly, 1) if fixed_monthly > 0 and balance > 0 else None
     sessions_held = db.month_sessions(month, st)
     salaries_owed = db.salaries_unpaid(con)
@@ -1267,7 +1480,18 @@ def finance_page():
                            month=month, months=months, today=today, projection=projection,
                            owed=owed, balance=balance, weekly=weekly, runway=runway,
                            sessions_held=sessions_held, is_current=is_current,
-                           salaries_owed=salaries_owed, presets=presets, today_costs=today_costs)
+                           salaries_owed=salaries_owed, presets=presets, today_costs=today_costs,
+                           finance_reset=st.get("finance_reset"), can_restart=db.can_restart(st))
+
+
+@app.route("/finance/restart", methods=["POST"])
+@require_role("admin")
+def finance_restart():
+    """Count money from zero starting now. Nothing is deleted."""
+    con = db.get_db()
+    db.restart_finance(con)
+    con.close()
+    return redirect(url_for("finance_page"))
 
 
 @app.route("/coaches/save", methods=["POST"])
@@ -1408,12 +1632,13 @@ def expenses_edit(eid):
     con = db.get_db()
     e = con.execute("SELECT * FROM expenses WHERE id=?", (eid,)).fetchone()
     if e:
-        con.execute("UPDATE expenses SET date=?, category=?, amount=?, note=?, recurring=? WHERE id=?",
-                    (_iso(f.get("date")) or e["date"],
+        new_date, kind = _iso(f.get("date")) or e["date"], _exp_kind(f)
+        con.execute("UPDATE expenses SET date=?, category=?, amount=?, note=?, recurring=?, settled=? WHERE id=?",
+                    (new_date,
                      (f.get("category") or e["category"] or "other").strip(),
                      float(f.get("amount") or e["amount"]),
                      (f.get("note") if f.get("note") is not None else e["note"]).strip(),
-                     _exp_kind(f), eid))
+                     kind, db.settled_after_edit(e["settled"], new_date, kind), eid))
         con.commit()
     month = (f.get("date") or (e["date"] if e else ""))[:7]
     con.close()
@@ -1518,7 +1743,8 @@ def events_save():
         con = db.get_db()
         if f.get("id"):
             con.execute("UPDATE events SET title=?, kind=?, partner=?, location=?, date=?, start_time=?, "
-                        "end_time=?, amount=?, notes=? WHERE id=?", vals + (f.get("id"),))
+                        "end_time=?, amount=?, notes=?, settled=CASE WHEN ?>? THEN 0 ELSE settled END WHERE id=?",
+                        vals + (on, date.today().isoformat(), f.get("id")))   # postponed past a finance restart: counts again
         else:
             con.execute("INSERT INTO events (title, kind, partner, location, date, start_time, end_time, amount, notes) "
                         "VALUES (?,?,?,?,?,?,?,?,?)", vals)
@@ -1578,7 +1804,8 @@ def import_players():
 @app.route("/qr")
 @require_role("admin")
 def qr_page():
-    url = coach_access_url()
+    base = coach_access_url()
+    url = base + url_for("login", **{"as": "staff"})
     import base64
     import qrcode
     import qrcode.image.svg
@@ -1587,7 +1814,7 @@ def qr_page():
     buf = io.BytesIO()
     img.save(buf)
     b64 = base64.b64encode(buf.getvalue()).decode()
-    return render_template("qr.html", url=url, qr_b64=b64, tunnel=(url != f"http://{get_local_ip()}:8000"))
+    return render_template("qr.html", url=url, qr_b64=b64, tunnel=(base != f"http://{get_local_ip()}:8000"))
 
 
 def coach_access_url():

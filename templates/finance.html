@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
-{% from "_ui.html" import money, initials, tally, dmon %}
+{% from "_ui.html" import money, initials, sessions, dmon %}
 
 {% macro coach_form(c) %}
 <form method="post" action="/coaches/save" class="grid gap-3">
@@ -22,7 +22,7 @@
   <button class="btn btn-ink btn-block">{{ t('save') }}</button>
 </form>
 {% if c %}
-<form method="post" action="/coaches/{{ c.id }}/delete" onsubmit="return confirm({{ t('confirm_delete_coach')|tojson }})" class="mt-3 text-center">
+<form method="post" action="/coaches/{{ c.id }}/delete" onsubmit="return confirm({{ t('confirm_delete_coach')|tojson|forceescape }})" class="mt-3 text-center">
   <button class="btn btn-danger btn-sm">{{ t('delete') }}</button>
 </form>
 {% endif %}
@@ -33,6 +33,16 @@
   <label><input type="radio" name="kind" value="once" {% if sel != 1 %}checked{% endif %} id="k1{{ uid }}"><span>{{ t('m_kind_once') }}</span></label>
   <label><input type="radio" name="kind" value="monthly" {% if sel == 1 %}checked{% endif %} id="k2{{ uid }}"><span>{{ t('m_kind_monthly') }}</span></label>
 </div>
+{% endmacro %}
+
+{% macro restart_row() %}
+  {% if is_current and can_restart %}
+  <section class="sheet"><div class="row stack-sm">
+    <div class="flex-1 min-w-0"><div class="font-semibold">{{ t('fr_title') }}</div>
+      <div class="sub">{% if finance_reset %}{{ t('fr_since', d=dmon(finance_reset, lang)) }}{% else %}{{ t('fr_sub') }}{% endif %}</div></div>
+    <div class="end"><button type="button" class="btn btn-line btn-sm" onclick="openSheet('restartSheet')">{{ t('fr_btn') }}</button></div>
+  </div></section>
+  {% endif %}
 {% endmacro %}
 
 {% block title %}{{ t('finance_title') }}{% endblock %}
@@ -46,8 +56,8 @@
     .m-led4 > div:nth-child(3) { border-inline-start:1px solid rgb(var(--rule)); }
   }
   .wk-cash { fill:rgb(var(--ink-2)); } .wk-earn { fill:rgb(var(--acc)); }
-  .wk-grid { stroke:rgb(var(--rule)); stroke-width:1; } .wk-lbl { fill:rgb(var(--muted)); font-size:11px; font-family:Montserrat,sans-serif; }
-  .swatch { width:10px; height:10px; border-radius:1px; display:inline-block; }
+  .wk-grid { stroke:rgb(var(--rule)); stroke-width:1; } .wk-lbl { fill:rgb(var(--muted)); font-size:11px; font-family:var(--font-num); }
+  .swatch { width:10px; height:10px; border-radius:3px; display:inline-block; }
 </style>
 {% endblock %}
 
@@ -62,6 +72,8 @@
       </select>
     </form>
   </div>
+
+  {% if not finance_reset %}{{ restart_row() }}{% endif %}
 
   <!-- the books for the month -->
   <section class="statement">
@@ -137,7 +149,7 @@
         {% for d in projection.due %}
         <a href="{{ ('/players/' ~ d.id) if d.id else '/events' }}" class="row" style="min-height:44px">
           <span class="flex-1 truncate font-semibold">{{ d.name }}</span>
-          {{ tally(d.used, d.total, warn=True, anim=False) }}<span class="sub">{{ dmon(d.date, lang) }}</span>
+          {% if d.id %}{{ sessions(d.total - d.used, d.total, warn=True, size='sm') }}{% endif %}<span class="sub">{{ dmon(d.date, lang) }}</span>
           <span class="num w-14 text-end">{{ money(d.amount) }}</span></a>
         {% endfor %}
       </div>
@@ -202,7 +214,7 @@
         <div class="flex items-center gap-3 px-4 py-1.5 ps-[64px] text-[12.5px] text-dim">
           <span class="num">{{ po.date }}</span><span>{{ t(po.method) if po.method in ['cash','cliq','other'] else po.method }}</span>
           <span class="num ms-auto text-ink font-semibold">{{ money(po.amount) }} JD</span>
-          <form method="post" action="/salary/{{ po.id }}/delete" onsubmit="return confirm({{ t('m_confirm_undo_pay')|tojson }})">
+          <form method="post" action="/salary/{{ po.id }}/delete" onsubmit="return confirm({{ t('m_confirm_undo_pay')|tojson|forceescape }})">
             <button class="btn btn-quiet btn-xs">{{ t('m_undo') }}</button></form>
         </div>
         {% endfor %}
@@ -309,7 +321,8 @@
           <div class="flex-1 min-w-0">
             <div class="font-semibold truncate flex items-center gap-2">{{ e.note or t('exp_cat_' ~ (e.category or 'other')) }}
               {% if e.kind == 1 %}<span class="tag tag-acc">{{ t('monthly_tag') }}</span>{% elif e.kind == 2 %}<span class="tag tag-acc">{{ t('m_per_session') }}</span>{% endif %}
-              {% if e.end_date %}<span class="tag tag-mute">{{ t('m_stopped') }}</span>{% endif %}</div>
+              {% if e.end_date %}<span class="tag tag-mute">{{ t('m_stopped') }}</span>{% endif %}
+              {% if e.settled and finance_reset and finance_reset[:7] == month %}<span class="tag tag-mute">{{ t('fr_before') }}</span>{% endif %}</div>
             <div class="sub">{{ dmon(e.date, lang) }} · {{ t('exp_cat_' ~ (e.category or 'other')) }}
               {% if e.kind == 2 %} · {{ e.sessions }} × {{ money(e.unit) }}{% elif e.qty and e.unit_price is not none %} · {{ e.qty|round(1)|replace('.0','') }} × {{ money(e.unit_price) }}{% endif %}</div>
           </div>
@@ -343,7 +356,7 @@
               <form method="post" action="/expenses/{{ e.id }}/stop"><button class="btn btn-line btn-xs">{{ icon('pause','w-3.5 h-3.5') }}{{ t('m_stop') }}</button></form>
               {% endif %}
             {% endif %}
-            <form method="post" action="/expenses/{{ e.id }}/delete" class="ms-auto" onsubmit="return confirm({{ t('confirm_delete_expense')|tojson }})">
+            <form method="post" action="/expenses/{{ e.id }}/delete" class="ms-auto" onsubmit="return confirm({{ t('confirm_delete_expense')|tojson|forceescape }})">
               <button class="btn btn-danger btn-xs">{{ t('delete_expense') }}</button></form>
           </div>
         </div>
@@ -356,7 +369,24 @@
     <a href="/payments?month={{ month }}" class="btn btn-line btn-sm">{{ icon('file','w-4 h-4') }}{{ t('nav_payments') }}</a>
     <a href="/analytics" class="btn btn-line btn-sm">{{ icon('analytics','w-4 h-4') }}{{ t('nav_analytics') }}</a>
   </div>
+  {% if finance_reset %}{{ restart_row() }}{% endif %}
 </div>
+
+{% if is_current and can_restart %}
+<div id="restartSheet" class="ovl" role="dialog" aria-modal="true" aria-labelledby="restartTitle">
+  <div class="panel">
+    <div class="panel-hd"><h3 id="restartTitle">{{ t('fr_title') }}</h3>
+      <button type="button" onclick="closeSheet('restartSheet')" class="btn btn-line btn-sm btn-icon ms-auto" aria-label="{{ t('close') }}">{{ icon('x','w-4 h-4') }}</button></div>
+    <div class="panel-bd grid gap-4">
+      <p>{{ t('fr_goes') }}</p>
+      <p>{{ t('fr_stays') }}</p>
+      <p class="sub">{{ t('fr_salary') }} {{ t('fr_backup') }}</p>
+      <form method="post" action="/finance/restart" onsubmit="this.querySelector('button').disabled = true"><button class="btn btn-ink btn-block">{{ t('fr_btn') }}</button></form>
+      <button type="button" class="btn btn-quiet" onclick="closeSheet('restartSheet')">{{ t('cancel') }}</button>
+    </div>
+  </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}

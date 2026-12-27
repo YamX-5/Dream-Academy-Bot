@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
-{% from "_ui.html" import tally, money, initials, dmon %}
+{% from "_ui.html" import sessions, money, initials, dmon %}
 {% from "_logo.html" import logo %}
 {% block title %}{{ t('dash_title') }}{% endblock %}
 {% block content %}
@@ -21,6 +21,11 @@
       <a href="/attendance" class="btn btn-ink btn-sm">{{ icon('attendance','w-4 h-4') }}{{ t('hero_cta') }}</a>
     </div>
   </div>
+
+  {% if weak_pins %}
+  <div class="sheet"><div class="row"><span class="text-warn">{{ icon('alert','w-5 h-5') }}</span><span class="flex-1 text-[15px]">{{ t('weak_pins') }}</span>
+    <a href="/settings#access" class="btn btn-line btn-sm">{{ t('weak_pins_go') }}</a></div></div>
+  {% endif %}
 
   <!-- statement: where the money stands right now -->
   <section class="statement" aria-label="{{ t('d_money_now') }}">
@@ -68,13 +73,13 @@
         <span class="meta">{{ t('d_ranked') }}<a href="/players?renewal=1" class="text-accent font-bold">{{ t('see_all') }}</a></span></div>
       <div class="rows">
         {% for a in alerts[:8] %}
-        <div class="row stack-sm">
+        <div class="row">
+          {{ sessions(a.left, a.total, warn=True, dead=(not a.active)) }}
           <a href="/players/{{ a.player.id }}" class="flex-1 min-w-0">
             <div class="flex items-center gap-2">
               <span class="font-bold truncate">{{ a.player.full_name }}</span>
             </div>
-            <div class="mt-1.5 flex items-center gap-x-2.5 gap-y-1 flex-wrap">
-              {{ tally(a.used, a.total, warn=(a.left <= 2), dead=(not a.active)) }}
+            <div>
               <span class="sub num {{ 'text-bad' if not a.active else ('text-warn' if a.left <= 2 else '') }}">
                 {% if a.active %}{{ t('d_left_days', n=a.left, d=a.days_left) }}{% else %}{{ t('expired_needs_renewal') }}{% endif %}</span>
             </div>

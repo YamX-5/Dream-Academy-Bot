@@ -51,7 +51,8 @@
         <label class="field"><span class="label">{{ t('expiry_days_lbl') }}</span>
           <input name="expiry_days" type="number" value="{{ st.expiry_days }}" class="inp num"></label>
         <label class="field col-span-3 sm:col-span-1"><span class="label">{{ t('m_opening_balance') }}</span>
-          <input name="opening_balance" type="number" step="0.5" value="{{ st.opening_balance or 0 }}" class="inp num"></label>
+          <input name="opening_balance" type="number" step="0.5" value="{{ st.opening_balance or 0 }}" class="inp num">
+          <input type="hidden" name="opening_was" value="{{ st.opening_balance or 0 }}"></label>
         <p class="sub col-span-3 sm:col-span-2 self-end pb-2">{{ t('m_opening_balance_hint') }}</p>
       </div>
       <div class="sheet-bd ledger-rule">
@@ -70,7 +71,7 @@
           {% for d in all_days %}
           <label class="relative">
             <input type="checkbox" name="training_days" value="{{ d }}" {% if d in st.training_days %}checked{% endif %} class="peer sr-only">
-            <span class="da-tab w-full justify-center peer-checked:bg-ink peer-checked:text-card peer-checked:border-ink peer-focus-visible:outline peer-focus-visible:outline-2">{{ t('day_' ~ d) }}</span>
+            <span class="da-tab w-full justify-center peer-checked:bg-ink peer-checked:text-card peer-focus-visible:outline peer-focus-visible:outline-2">{{ t('day_' ~ d) }}</span>
           </label>
           {% endfor %}
         </div>
@@ -105,7 +106,7 @@
     </section>
 
     <!-- access + messages -->
-    <section class="sheet">
+    <section class="sheet" id="access">
       <div class="sheet-hd"><h2 class="h-sec">{{ t('m_access') }}</h2></div>
       <div class="sheet-bd grid grid-cols-3 gap-3">
         <label class="field"><span class="label">{{ t('academy_phone') }}</span>
